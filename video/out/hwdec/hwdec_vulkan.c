@@ -75,10 +75,14 @@ static int vulkan_init(struct ra_hwdec *hw)
      * libplacebo initialises all queues, but we still need to discover which
      * one is the decode queue.
      */
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties2 get_qf_props =
+        (PFN_vkGetPhysicalDeviceQueueFamilyProperties2)
+        vk->vulkan->get_proc_addr(vk->vulkan->instance, "vkGetPhysicalDeviceQueueFamilyProperties2");
+
     uint32_t num_qf = 0;
     VkQueueFamilyProperties2 *qf = NULL;
     VkQueueFamilyVideoPropertiesKHR *qf_vid = NULL;
-    vkGetPhysicalDeviceQueueFamilyProperties2(vk->vulkan->phys_device, &num_qf, NULL);
+    get_qf_props(vk->vulkan->phys_device, &num_qf, NULL);
     if (!num_qf)
         goto error;
 
@@ -94,7 +98,7 @@ static int vulkan_init(struct ra_hwdec *hw)
         };
     }
 
-    vkGetPhysicalDeviceQueueFamilyProperties2(vk->vulkan->phys_device, &num_qf, qf);
+    get_qf_props(vk->vulkan->phys_device, &num_qf, qf);
 
     hw_device_ctx = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_VULKAN);
     if (!hw_device_ctx)
@@ -104,10 +108,11 @@ static int vulkan_init(struct ra_hwdec *hw)
     AVVulkanDeviceContext *device_hwctx = device_ctx->hwctx;
 
     device_ctx->user_opaque = (void *)vk->vulkan;
-    // libavutil deprecated AVVulkanDeviceContext.lock/unlock_queue without
-    // replacement. This prevents us from using queue locking, as those callback
-    // will be removed in lavu. Set those callbacks as long as they are still
-    // present, they will be noop in libplacebo with `VK_KHR_internally_synchronized_queues`.
+    // libavutil deprecated AVVulkanDeviceContext.lock/unlock_queue in favour
+    // of `VK_KHR_internally_synchronized_queues`. Set the callbacks as long as
+    // they exist. They are no-ops in libplacebo when mppl_create_vulkan
+    // requested internally synchronized queues, and take libplacebo's queue
+    // locks otherwise.
     //
     // It's unclear what will happen to devices that do not support
     // `VK_KHR_internally_synchronized_queues` when the lock/unlock_queue
@@ -116,17 +121,17 @@ static int vulkan_init(struct ra_hwdec *hw)
     AV_NOWARN_DEPRECATED(device_hwctx->lock_queue = lock_queue;)
     AV_NOWARN_DEPRECATED(device_hwctx->unlock_queue = unlock_queue;)
 #endif
-    device_hwctx->get_proc_addr = vk->vkinst->get_proc_addr;
-    device_hwctx->inst = vk->vkinst->instance;
+    device_hwctx->get_proc_addr = vk->vulkan->get_proc_addr;
+    device_hwctx->inst = vk->vulkan->instance;
     device_hwctx->phys_dev = vk->vulkan->phys_device;
     device_hwctx->act_dev = vk->vulkan->device;
     device_hwctx->device_features = *vk->vulkan->features;
-    device_hwctx->enabled_inst_extensions = vk->vkinst->extensions;
-    device_hwctx->nb_enabled_inst_extensions = vk->vkinst->num_extensions;
+    device_hwctx->enabled_inst_extensions = vk->inst_extensions;
+    device_hwctx->nb_enabled_inst_extensions = vk->num_inst_extensions;
     device_hwctx->enabled_dev_extensions = vk->vulkan->extensions;
     device_hwctx->nb_enabled_dev_extensions = vk->vulkan->num_extensions;
 
-#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 32, 100) && PL_API_VER >= 365
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 32, 100)
     // libplacebo uses the same flags for all queues, so grab them from the
     // queue we know we'll have
     device_hwctx->queue_flags = vk->vulkan->queue_graphics.flags;
@@ -149,32 +154,37 @@ static int vulkan_init(struct ra_hwdec *hw)
         .num = vk->vulkan->queue_compute.count,
         .flags = VK_QUEUE_COMPUTE_BIT,
     };
-    for (int i = 0; i < num_qf; i++) {
-        if ((qf[i].queueFamilyProperties.queueFlags) & VK_QUEUE_VIDEO_DECODE_BIT_KHR) {
+    for (int i = 0; i < vk->num_extra_queues; i++) {
+        uint32_t idx = vk->extra_queues[i].index;
+        if ((qf[idx].queueFamilyProperties.queueFlags) & VK_QUEUE_VIDEO_DECODE_BIT_KHR) {
             device_hwctx->qf[device_hwctx->nb_qf++] = (AVVulkanDeviceQueueFamily) {
-                .idx = i,
-                .num = qf[i].queueFamilyProperties.queueCount,
+                .idx = idx,
+                .num = vk->extra_queues[i].count,
                 .flags = VK_QUEUE_VIDEO_DECODE_BIT_KHR,
-                .video_caps = qf_vid[i].videoCodecOperations,
+                .video_caps = qf_vid[idx].videoCodecOperations,
             };
         }
     }
 #ifdef VK_NV_optical_flow
-    for (int i = 0; i < num_qf; i++) {
-        if ((qf[i].queueFamilyProperties.queueFlags) & VK_QUEUE_OPTICAL_FLOW_BIT_NV) {
+    for (int i = 0; i < vk->num_extra_queues; i++) {
+        uint32_t idx = vk->extra_queues[i].index;
+        if ((qf[idx].queueFamilyProperties.queueFlags) & VK_QUEUE_OPTICAL_FLOW_BIT_NV) {
             device_hwctx->qf[device_hwctx->nb_qf++] = (AVVulkanDeviceQueueFamily) {
-                .idx = i,
-                .num = qf[i].queueFamilyProperties.queueCount,
+                .idx = idx,
+                .num = vk->extra_queues[i].count,
                 .flags = VK_QUEUE_OPTICAL_FLOW_BIT_NV,
             };
         }
     }
 #endif
 #else
-    int decode_index = -1;
-    for (int i = 0; i < num_qf; i++) {
-        if ((qf[i].queueFamilyProperties.queueFlags) & VK_QUEUE_VIDEO_DECODE_BIT_KHR)
-            decode_index = i;
+    device_hwctx->queue_family_decode_index = -1;
+    for (int i = 0; i < vk->num_extra_queues; i++) {
+        uint32_t idx = vk->extra_queues[i].index;
+        if ((qf[idx].queueFamilyProperties.queueFlags) & VK_QUEUE_VIDEO_DECODE_BIT_KHR) {
+            device_hwctx->queue_family_decode_index = idx;
+            device_hwctx->nb_decode_queues = vk->extra_queues[i].count;
+        }
     }
     device_hwctx->queue_family_index = vk->vulkan->queue_graphics.index;
     device_hwctx->nb_graphics_queues = vk->vulkan->queue_graphics.count;
@@ -182,8 +192,6 @@ static int vulkan_init(struct ra_hwdec *hw)
     device_hwctx->nb_tx_queues = vk->vulkan->queue_transfer.count;
     device_hwctx->queue_family_comp_index = vk->vulkan->queue_compute.index;
     device_hwctx->nb_comp_queues = vk->vulkan->queue_compute.count;
-    device_hwctx->queue_family_decode_index = decode_index;
-    device_hwctx->nb_decode_queues = qf[decode_index].queueFamilyProperties.queueCount;
 #endif
 
     ret = av_hwdevice_ctx_init(hw_device_ctx);
