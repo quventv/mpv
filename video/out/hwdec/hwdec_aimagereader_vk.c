@@ -88,6 +88,7 @@ struct priv_owner {
     pl_vulkan vk;
     PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_ahb_props;
     PFN_vkImportSemaphoreFdKHR import_sem_fd;
+    PFN_vkGetDeviceQueue2 get_queue2;
     // Post-1.0 core: an import breaks dlopen below API 29/31.
     PFN_vkCreateSamplerYcbcrConversion create_ycbcr;
     PFN_vkDestroySamplerYcbcrConversion destroy_ycbcr;
@@ -259,6 +260,8 @@ static int init(struct ra_hwdec *hw)
     if (get_dev_proc) {
         p->get_ahb_props = (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)
             get_dev_proc(p->vk->device, "vkGetAndroidHardwareBufferPropertiesANDROID");
+        p->get_queue2 = (PFN_vkGetDeviceQueue2)
+            get_dev_proc(p->vk->device, "vkGetDeviceQueue2");
         if (have_sem_fd) {
             p->import_sem_fd = (PFN_vkImportSemaphoreFdKHR)
                 get_dev_proc(p->vk->device, "vkImportSemaphoreFdKHR");
@@ -291,6 +294,10 @@ static int init(struct ra_hwdec *hw)
 
     if (!p->get_ahb_props) {
         MP_MSG(hw, level, "vkGetAndroidHardwareBufferPropertiesANDROID unavailable\n");
+        return -1;
+    }
+    if (p->vk->queue_compute.flags && !p->get_queue2) {
+        MP_MSG(hw, level, "vkGetDeviceQueue2 unavailable for a flagged queue\n");
         return -1;
     }
     if (!p->create_ycbcr || !p->destroy_ycbcr || !p->wait_semaphores) {
@@ -406,7 +413,16 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
 
     p->dev = o->vk->device;
     p->qf = o->vk->queue_compute.index;
-    vkGetDeviceQueue(p->dev, p->qf, 0, &p->queue);
+    // vkGetDeviceQueue answers only for queues created without flags.
+    if (o->vk->queue_compute.flags) {
+        o->get_queue2(p->dev, &(VkDeviceQueueInfo2) {
+            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2,
+            .flags = o->vk->queue_compute.flags,
+            .queueFamilyIndex = p->qf,
+        }, &p->queue);
+    } else {
+        vkGetDeviceQueue(p->dev, p->qf, 0, &p->queue);
+    }
 
     p->create_ycbcr = o->create_ycbcr;
     p->destroy_ycbcr = o->destroy_ycbcr;
