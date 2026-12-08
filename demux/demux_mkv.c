@@ -31,6 +31,7 @@
 #include <libavutil/common.h>
 #include <libavutil/dovi_meta.h>
 #include <libavutil/lzo.h>
+#include <libavutil/mathematics.h>
 #include <libavutil/intreadwrite.h>
 #include <libavutil/avstring.h>
 
@@ -122,8 +123,8 @@ typedef struct mkv_track {
     float v_projection_pose_roll;
 
     uint32_t a_channels, a_bps;
-    float a_sfreq;
-    float a_osfreq;
+    double a_sfreq;
+    double a_osfreq;
 
     double default_duration;
     double codec_delay;
@@ -178,9 +179,9 @@ typedef struct mkv_index {
 } mkv_index_t;
 
 struct block_info {
-    uint64_t duration, discardpadding;
+    uint64_t duration;
     bool simple, keyframe, duration_known;
-    int64_t timecode;
+    int64_t timecode, discardpadding;
     mkv_track_t *track;
     // Actual packet data.
     AVBufferRef *laces[MAX_NUM_LACES];
@@ -239,6 +240,8 @@ typedef struct mkv_demuxer {
     int num_packets;
 
     bool probably_webm_dash_init;
+
+    uint8_t *decode_buf[2];
 } mkv_demuxer_t;
 
 #define OPT_BASE_STRUCT struct demux_mkv_opts
@@ -314,11 +317,13 @@ static int aac_get_sample_rate_index(uint32_t sample_rate)
     return i;
 }
 
-static bstr demux_mkv_decode(struct mp_log *log, mkv_track_t *track,
+// Returns the decoded data, or data itself if no encoding applies. The decoded
+// data is in a buffer of the demuxer and valid until the next call.
+static bstr demux_mkv_decode(demuxer_t *demuxer, mkv_track_t *track,
                              bstr data, uint32_t type)
 {
+    mkv_demuxer_t *mkv_d = demuxer->priv;
     uint8_t *src = data.start;
-    uint8_t *orig_src = src;
     uint8_t *dest = src;
     uint32_t size = data.len;
 
@@ -327,9 +332,9 @@ static bstr demux_mkv_decode(struct mp_log *log, mkv_track_t *track,
         if (!(enc->scope & type))
             continue;
 
-        if (src != dest && src != orig_src)
-            talloc_free(src);
         src = dest;  // output from last iteration is new source
+        // The buffer that does not hold the input.
+        uint8_t **buf = &mkv_d->decode_buf[src == mkv_d->decode_buf[0]];
 
         if (enc->comp_algo == 0) {
 #if HAVE_ZLIB
@@ -344,39 +349,38 @@ static bstr demux_mkv_decode(struct mp_log *log, mkv_track_t *track,
             zstream.zfree = (free_func) 0;
             zstream.opaque = (voidpf) 0;
             if (inflateInit(&zstream) != Z_OK) {
-                mp_warn(log, "zlib initialization failed.\n");
+                MP_WARN(demuxer, "zlib initialization failed.\n");
                 goto error;
             }
             zstream.next_in = (Bytef *) src;
             zstream.avail_in = size;
 
-            dest = NULL;
-            zstream.avail_out = size;
+            size_t dest_size = size;
             int result;
             do {
-                if (size >= INT_MAX - 4000) {
-                    talloc_free(dest);
-                    dest = NULL;
+                if (dest_size + AV_LZO_INPUT_PADDING >= INT_MAX / 2) {
                     inflateEnd(&zstream);
                     goto error;
                 }
-                size += 4000;
-                dest = talloc_realloc_size(track->parser_tmp, dest, size);
-                zstream.next_out = (Bytef *) (dest + zstream.total_out);
+                MP_TARRAY_GROW(mkv_d, *buf, dest_size + AV_LZO_INPUT_PADDING);
+                dest_size = MP_TALLOC_AVAIL(*buf) - AV_LZO_INPUT_PADDING;
+                zstream.next_out = (Bytef *) (*buf + zstream.total_out);
+                zstream.avail_out = dest_size - zstream.total_out;
                 result = inflate(&zstream, Z_NO_FLUSH);
                 if (result != Z_OK && result != Z_STREAM_END) {
-                    mp_warn(log, "zlib decompression failed.\n");
-                    talloc_free(dest);
-                    dest = NULL;
+                    MP_WARN(demuxer, "zlib decompression failed.\n");
                     inflateEnd(&zstream);
                     goto error;
                 }
-                zstream.avail_out += 4000;
-            } while (zstream.avail_out == 4000 && zstream.avail_in != 0
+            } while (zstream.avail_out == 0 && zstream.avail_in != 0
                      && result != Z_STREAM_END);
 
+            dest = *buf;
             size = zstream.total_out;
             inflateEnd(&zstream);
+            // The output can be the input of a following LZO encoding, so zero
+            // its input padding.
+            memset(dest + size, 0, AV_LZO_INPUT_PADDING);
 #endif
         } else if (enc->comp_algo == 2) {
             /* lzo encoded track */
@@ -386,50 +390,48 @@ static bstr demux_mkv_decode(struct mp_log *log, mkv_track_t *track,
                 goto error;
             int dstlen = size * 3;
 
-            dest = NULL;
             while (1) {
                 int srclen = size;
-                dest = talloc_realloc_size(track->parser_tmp, dest,
-                                           dstlen + AV_LZO_OUTPUT_PADDING);
+                if (MP_TALLOC_AVAIL(*buf) < dstlen + AV_LZO_OUTPUT_PADDING)
+                    MP_RESIZE_ARRAY(mkv_d, *buf, dstlen + AV_LZO_OUTPUT_PADDING);
                 out_avail = dstlen;
-                int result = av_lzo1x_decode(dest, &out_avail, src, &srclen);
+                int result = av_lzo1x_decode(*buf, &out_avail, src, &srclen);
                 if (result == 0)
                     break;
                 if (!(result & AV_LZO_OUTPUT_FULL)) {
-                    mp_warn(log, "lzo decompression failed.\n");
-                    talloc_free(dest);
-                    dest = NULL;
+                    MP_WARN(demuxer, "lzo decompression failed.\n");
                     goto error;
                 }
-                mp_trace(log, "lzo decompression buffer too small.\n");
-                if (dstlen >= maxlen / 2) {
-                    talloc_free(dest);
-                    dest = NULL;
+                MP_TRACE(demuxer, "lzo decompression buffer too small.\n");
+                if (dstlen >= maxlen / 2)
                     goto error;
-                }
                 dstlen = MPMAX(1, 2 * dstlen);
             }
+            dest = *buf;
             size = dstlen - out_avail;
+            // The output can be the input of a following LZO encoding, so zero
+            // its input padding. The output padding always covers it.
+            static_assert(AV_LZO_OUTPUT_PADDING >= AV_LZO_INPUT_PADDING, "");
+            memset(dest + size, 0, AV_LZO_INPUT_PADDING);
         } else if (enc->comp_algo == 3) {
             if (enc->comp_settings_len == 0 || !enc->comp_settings) {
-                mp_warn(log, "missing comp_settings, unable to reconstruct the data.\n");
+                MP_WARN(demuxer, "missing comp_settings, unable to reconstruct the data.\n");
                 goto error;
             }
-            dest = talloc_size(track->parser_tmp, size + enc->comp_settings_len);
+            MP_TARRAY_GROW(mkv_d, *buf, size + enc->comp_settings_len + AV_LZO_INPUT_PADDING);
+            dest = *buf;
             memcpy(dest, enc->comp_settings, enc->comp_settings_len);
             memcpy(dest + enc->comp_settings_len, src, size);
             size += enc->comp_settings_len;
+            memset(dest + size, 0, AV_LZO_INPUT_PADDING);
         }
     }
 
+    if (size)
+        return (bstr){dest, size};
+
  error:
-    if (src != dest && src != orig_src)
-        talloc_free(src);
-    if (!size)
-        dest = NULL;
-    if (!dest)
-        size = 0;
-    return (bstr){dest, size};
+    return (bstr){0};
 }
 
 
@@ -563,16 +565,21 @@ static void parse_trackencodings(struct demuxer *demuxer,
     track->num_encodings = encodings->n_content_encoding;
 }
 
+static bool valid_samplerate(double rate)
+{
+    return rate > 0 && rate <= INT_MAX;
+}
+
 static void parse_trackaudio(struct demuxer *demuxer, struct mkv_track *track,
                              struct ebml_audio *audio)
 {
-    if (audio->n_sampling_frequency) {
+    if (audio->n_sampling_frequency && valid_samplerate(audio->sampling_frequency)) {
         track->a_sfreq = audio->sampling_frequency;
         MP_DBG(demuxer, "|   + Sampling frequency: %f\n", track->a_sfreq);
     } else {
         track->a_sfreq = 8000;
     }
-    if (audio->n_output_sampling_frequency) {
+    if (audio->n_output_sampling_frequency && valid_samplerate(audio->output_sampling_frequency)) {
         track->a_osfreq = audio->output_sampling_frequency;
         MP_DBG(demuxer, "|   + Output sampling frequency: %f\n", track->a_osfreq);
     } else {
@@ -936,6 +943,7 @@ static void parse_trackentry(struct demuxer *demuxer,
         int len = entry->codec_private.len;
         track->private_data = talloc_size(track, len + AV_LZO_INPUT_PADDING);
         memcpy(track->private_data, entry->codec_private.start, len);
+        memset(track->private_data + len, 0, AV_LZO_INPUT_PADDING);
         track->private_size = len;
         MP_DBG(demuxer, "|  + CodecPrivate, length %u\n", track->private_size);
     }
@@ -1646,7 +1654,9 @@ static int demux_mkv_open_video(demuxer_t *demuxer, mkv_track_t *track, int idx)
         extradata = track->private_data + 40;
         extradata_size = track->private_size - 40;
         mp_set_codec_from_tag(sh_v);
-        track->block_dts = true;
+        // The DTS are the PTS if the codec does not reorder frames.
+        const AVCodecDescriptor *desc = avcodec_descriptor_get(mp_codec_to_av_codec_id(sh_v->codec));
+        track->block_dts = !desc || (desc->props & AV_CODEC_PROP_REORDER);
     } else if (track->private_size >= RVPROPERTIES_SIZE
                && (!strcmp(track->codec_id, "V_REAL/RV10")
                 || !strcmp(track->codec_id, "V_REAL/RV20")
@@ -2149,7 +2159,8 @@ static int demux_mkv_open_audio(demuxer_t *demuxer, mkv_track_t *track, int idx)
         AV_WL16(data + 8, sh_a->bits_per_coded_sample);
         AV_WL32(data + 10, track->a_osfreq);
         mkv_demuxer_t *mkv_d = demuxer->priv;
-        AV_WL32(data + 14, mkv_d->duration * track->a_osfreq);
+        double samples = mkv_d->duration * track->a_osfreq;
+        AV_WL32(data + 14, samples > 0 ? MPMIN(samples, UINT32_MAX) : 0);
     } else if (!strcmp(codec, "opus")) {
         // Hardcode the rate libavcodec's opus decoder outputs, so that
         // AV_PKT_DATA_SKIP_SAMPLES actually works. The Matroska header only
@@ -2227,11 +2238,10 @@ static int demux_mkv_open_sub(demuxer_t *demuxer, mkv_track_t *track, int idx)
 
     sh->codec->codec = subtitle_type;
     bstr in = (bstr){track->private_data, track->private_size};
-    bstr buffer = demux_mkv_decode(demuxer->log, track, in, 2);
+    bstr buffer = demux_mkv_decode(demuxer, track, in, 2);
     if (buffer.start && buffer.start != track->private_data) {
         talloc_free(track->private_data);
-        talloc_steal(track, buffer.start);
-        track->private_data = buffer.start;
+        track->private_data = talloc_memdup(track, buffer.start, buffer.len + AV_LZO_INPUT_PADDING);
         track->private_size = buffer.len;
     }
     sh->codec->extradata = track->private_data;
@@ -2386,16 +2396,13 @@ static void probe_x264_garbage(demuxer_t *demuxer)
             continue;
 
         bstr sblock = {block->laces[0]->data, block->laces[0]->size};
-        bstr nblock = demux_mkv_decode(demuxer->log, track, sblock, 1);
+        bstr nblock = demux_mkv_decode(demuxer, track, sblock, 1);
         if (!nblock.len)
             continue;
 
         sh->codec->first_packet = new_demux_packet_from(demuxer->packet_pool,
                                                         nblock.start, nblock.len);
         talloc_steal(mkv_d, sh->codec->first_packet);
-
-        if (nblock.start != sblock.start)
-            talloc_free(nblock.start);
     }
 }
 
@@ -3176,12 +3183,12 @@ static int handle_block(demuxer_t *demuxer, struct block_info *block_info)
             demux_packet_t *dp = NULL;
 
             bstr block = {data->data, data->size};
-            bstr nblock = demux_mkv_decode(demuxer->log, track, block, 1);
+            bstr nblock = demux_mkv_decode(demuxer, track, block, 1);
             if (!nblock.len)
                 break;
 
             if (block.start != nblock.start || block.len != nblock.len) {
-                // (avoidable copy of the entire data)
+                // The packet gets a buffer of its size, the demuxer keeps the other.
                 dp = new_demux_packet_from(demuxer->packet_pool, nblock.start, nblock.len);
             } else {
                 dp = new_demux_packet_from_buf(demuxer->packet_pool, data);
@@ -3203,9 +3210,17 @@ static int handle_block(demuxer_t *demuxer, struct block_info *block_info)
             if (i == 0 && block_info->duration_known)
                 dp->duration = block_duration / 1e9;
             if (stream->type == STREAM_AUDIO) {
-                unsigned int srate = stream->codec->samplerate;
-                demux_packet_set_padding(dp, 0,
-                    block_info->discardpadding / 1e9 * srate);
+                int64_t padding = av_rescale(block_info->discardpadding,
+                                             stream->codec->samplerate,
+                                             1000000000);
+                if (padding < -INT_MAX || padding > INT_MAX)
+                    padding = 0;
+                int start = 0, end = 0;
+                if (padding < 0 && i == 0)
+                    start = -padding;
+                if (padding > 0 && i == block_info->num_laces - 1)
+                    end = padding;
+                demux_packet_set_padding(dp, start, end);
                 mkv_d->a_skip_preroll = 0;
             }
             if (block_info->additions) {
@@ -3246,17 +3261,18 @@ static int read_block_group(demuxer_t *demuxer, int64_t end,
 
     while (stream_tell(s) < end) {
         switch (ebml_read_id(s)) {
-        case MATROSKA_ID_BLOCKDURATION:
-            block->duration = ebml_read_uint(s);
-            if (block->duration == EBML_UINT_INVALID)
+        case MATROSKA_ID_BLOCKDURATION:;
+            uint64_t duration;
+            if (!ebml_read_uint(s, &duration))
                 goto error;
-            block->duration *= mkv_d->tc_scale;
-            block->duration_known = true;
+            if (duration <= INT64_MAX / mkv_d->tc_scale) {
+                block->duration = duration * mkv_d->tc_scale;
+                block->duration_known = true;
+            }
             break;
 
         case MATROSKA_ID_DISCARDPADDING:
-            block->discardpadding = ebml_read_uint(s);
-            if (block->discardpadding == EBML_UINT_INVALID)
+            if (!ebml_read_int(s, &block->discardpadding))
                 goto error;
             break;
 
@@ -3266,8 +3282,8 @@ static int read_block_group(demuxer_t *demuxer, int64_t end,
             break;
 
         case MATROSKA_ID_REFERENCEBLOCK:;
-            int64_t num = ebml_read_int(s);
-            if (num == EBML_INT_INVALID)
+            int64_t num;
+            if (!ebml_read_int(s, &num))
                 goto error;
             block->keyframe = false;
             break;
@@ -3315,8 +3331,9 @@ static int read_next_block_into_queue(demuxer_t *demuxer)
             int64_t start_filepos = stream_tell(s);
             switch (ebml_read_id(s)) {
             case MATROSKA_ID_TIMECODE: {
-                uint64_t num = ebml_read_uint(s);
-                if (num == EBML_UINT_INVALID)
+                uint64_t num;
+                // Block timestamps add up to INT16_MAX ticks to this.
+                if (!ebml_read_uint(s, &num) || num > INT64_MAX / mkv_d->tc_scale - INT16_MAX)
                     goto find_next_cluster;
                 mkv_d->cluster_tc = num * mkv_d->tc_scale;
                 break;
