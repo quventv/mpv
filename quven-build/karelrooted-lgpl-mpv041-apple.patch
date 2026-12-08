@@ -1,0 +1,525 @@
+diff --git a/scripts/ffmpeg-build b/scripts/ffmpeg-build
+index aed31e8..9c735a7 100755
+--- a/scripts/ffmpeg-build
++++ b/scripts/ffmpeg-build
+@@ -34,20 +34,24 @@ $SRC/$1/configure --prefix=$SCRATCH/$ARCH $FFMPEG_OPTIONS \
+ 		 --disable-armv5te --disable-armv6 --disable-armv6t2 --disable-bsfs \
+-         --disable-bzlib --disable-gray --disable-iconv --disable-linux-perf \
++         --disable-bzlib --disable-gray --enable-iconv --disable-linux-perf \
+          --disable-xlib --disable-swscale-alpha --disable-symver --disable-small \
+-         --enable-cross-compile --enable-gpl --enable-libxml2 --enable-nonfree \
++         --enable-cross-compile --disable-gpl --disable-nonfree --enable-libxml2 \
+          --enable-runtime-cpudetect --enable-thumb --enable-version3 --pkg-config-flags=--static \
+          --enable-static --disable-shared \
+          --disable-doc --disable-htmlpages --disable-manpages --disable-podpages --disable-txtpages \
+          --enable-avcodec --enable-avformat --enable-avutil --enable-network --enable-swresample --enable-swscale \
+-         --disable-devices --disable-outdevs --disable-indevs --disable-postproc \
++         --disable-devices --disable-outdevs --disable-indevs \
+          --enable-protocols \
+          --disable-protocol=ffrtmpcrypt --disable-protocol=gopher --disable-protocol=icecast \
+          --disable-protocol=librtmp* --disable-protocol=libssh --disable-protocol=md5 --disable-protocol=mmsh \
+          --disable-protocol=mmst --disable-protocol=sctp --disable-protocol=subfile --disable-protocol=unix \
+ 		 --ignore-tests=TESTS \
+ 		 --disable-large-tests --enable-filter=subtitles \
+-		 --enable-libbluray --enable-openssl --enable-libass --enable-libplacebo  --enable-libdav1d \
+-		 --enable-libfribidi --enable-libfreetype --enable-libshaderc \
++		 --enable-securetransport --enable-videotoolbox --enable-libass --enable-libdav1d \
++		 --enable-libfribidi --enable-libfreetype \
++		 --enable-decoders \
++		 --enable-demuxer=mpegts \
++		 --enable-demuxer=mpegps \
++		 --enable-filter=dynaudnorm \
+          --target-os=darwin --arch=$ARCH
+          #--enable-libsmbclient \
+ 		 
+diff --git a/scripts/freetype-build b/scripts/freetype-build
+index 8f53853..1f3ac58 100755
+--- a/scripts/freetype-build
++++ b/scripts/freetype-build
+@@ -1,7 +1,7 @@
+ #!/bin/sh -xe
+ 
+ cd $SRC/$1
+-OPT="-Dbrotli=disabled"
++OPT="-Dbrotli=disabled -Dpng=disabled -Dharfbuzz=disabled"
+ meson setup $BUILDDIR $OPT $MESON_COMMON_OPTIONS
+ meson compile -C $BUILDDIR
+ meson install -C $BUILDDIR
+\ No newline at end of file
+diff --git a/scripts/libass-build b/scripts/libass-build
+index 507a89b..8ea5384 100755
+--- a/scripts/libass-build
++++ b/scripts/libass-build
+@@ -6,6 +6,7 @@ $SRC/$1/configure $COMMON_OPTIONS --disable-libtool-lock \
+ 				 --disable-test \
+                  --disable-profile \
+                  --disable-fontconfig \
++                 --enable-coretext \
+                  --disable-asm \
+                  --disable-libunibreak \
+                  --disable-fast-install
+diff --git a/scripts/libplacebo-build b/scripts/libplacebo-build
+index e478473..1151055 100755
+--- a/scripts/libplacebo-build
++++ b/scripts/libplacebo-build
+@@ -2,6 +2,7 @@
+ 
+ cd $SRC/$1
+ # if !ios -Dlibdovi=disabled
+-meson setup $BUILDDIR $MESON_COMMON_OPTIONS -Dtests=false -Ddemos=false
++VKINC="$SRC/$1/3rdparty/Vulkan-Headers/include"; meson setup $BUILDDIR $MESON_COMMON_OPTIONS -Dc_args="-I$VKINC" -Dcpp_args="-I$VKINC" -Dtests=false -Ddemos=false -Dvulkan=disabled -Dopengl=enabled
+ meson compile -C $BUILDDIR
+-meson install -C $BUILDDIR
+\ No newline at end of file
++meson install -C $BUILDDIR
++${SED:-sed} "/^Libs:/ s/\$/ -lc++/" $SCRATCH/$ARCH/lib/pkgconfig/libplacebo.pc
+\ No newline at end of file
+diff --git a/build.sh b/build.sh
+--- a/build.sh
++++ b/build.sh
+@@ -232,11 +232,13 @@ for PLATFORM in $PLATFORMS; do
+         for LIBRARY in $LIBRARIES; do
+             if [[ $LIBRARY = "moltenvk" ]]; then
+                 continue
+             fi
+             BUILDDIR=$SCRATCH/$ARCH/$LIBRARY
+             echo "building $LIBRARY"
+-            rm -fr $BUILDDIR
++            if [[ "${QUVEN_DEV_INCREMENTAL:-0}" != "1" || "$LIBRARY" != "mpv" ]]; then
++                rm -fr $BUILDDIR
++            fi
+             mkdir -p $BUILDDIR && cd $_ && $SCRIPTS/$LIBRARY-build $LIBRARY
+         done
+     done
+ done
+diff --git a/scripts/mpv-build b/scripts/mpv-build
+index 7a2030d..8406910 100755
+--- a/scripts/mpv-build
++++ b/scripts/mpv-build
+@@ -1,7 +1,389 @@
+ #!/bin/sh -xe
+ 
+ cd $SRC/$1
++if [[ "$PLATFORM" != "macos" ]]; then
++    python3 - <<'PY'
++from pathlib import Path
++
++def replace_once(path, old, new, label):
++    p = Path(path)
++    text = p.read_text()
++    if new in text:
++        return
++    if old not in text:
++        raise SystemExit(f"missing mpv iOS patch target: {label}")
++    p.write_text(text.replace(old, new, 1))
++
++replace_once(
++    "meson.build",
++    "if features['videotoolbox-gl']\n    sources += files('video/out/hwdec/hwdec_mac_gl.c')\nendif",
++    "if features['videotoolbox-gl'] and features['gl-cocoa']\n    sources += files('video/out/hwdec/hwdec_mac_gl.c')\nendif",
++    "hwdec_mac_gl source guard",
++)
++replace_once(
++    "video/out/hwdec/hwdec_vt.h",
++    "#if HAVE_VIDEOTOOLBOX_GL\n    GLuint gl_planes[MP_MAX_PLANES];\n#elif HAVE_IOS_GL\n    CVOpenGLESTextureCacheRef gl_texture_cache;\n    CVOpenGLESTextureRef gl_planes[MP_MAX_PLANES];\n#endif",
++    "#if HAVE_IOS_GL\n    CVOpenGLESTextureCacheRef gl_texture_cache;\n    CVOpenGLESTextureRef gl_planes[MP_MAX_PLANES];\n#elif HAVE_VIDEOTOOLBOX_GL\n    GLuint gl_planes[MP_MAX_PLANES];\n#endif",
++    "iOS GL texture-cache storage",
++)
++replace_once(
++    "video/out/hwdec/hwdec_ios_gl.m",
++    """// In GLES3 mode, CVOpenGLESTextureCacheCreateTextureFromImage()
++// will return error -6683 unless invoked with GL_LUMINANCE and
++// GL_LUMINANCE_ALPHA (http://stackoverflow.com/q/36213994/332798)
++// If a format trues to use GL_RED/GL_RG instead, try to find a format
++// that uses GL_LUMINANCE[_ALPHA] instead.""",
++    """// Prefer core GL_R8/GL_RG8 on GLES3 so NV12 chroma samples as
++// R=Cb, G=Cr. Keep the legacy GL_LUMINANCE[_ALPHA] mapping only as a
++// GLES2 fallback for texture-cache implementations that reject GL_RED/GL_RG.""",
++    "iOS VT-GL texture-cache format comment",
++)
++replace_once(
++    "video/out/hwdec/hwdec_ios_gl.m",
++    """static const struct ra_format *find_la_variant(struct ra *ra,
++                                               const struct ra_format *fmt)
++{
++    GLint internal_format;
++    GLenum format;
++    GLenum type;
++    ra_gl_get_format(fmt, &internal_format, &format, &type);
++
++    if (format == GL_RED) {
++        format = internal_format = GL_LUMINANCE;
++    } else if (format == GL_RG) {
++        format = internal_format = GL_LUMINANCE_ALPHA;
++    } else {
++        return fmt;
++    }
++
++    for (int n = 0; n < ra->num_formats; n++) {
++        const struct ra_format *fmt2 = ra->formats[n];
++        GLint internal_format2;
++        GLenum format2;
++        GLenum type2;
++        ra_gl_get_format(fmt2, &internal_format2, &format2, &type2);
++        if (internal_format2 == internal_format &&
++            format2 == format && type2 == type)
++            return fmt2;
++    }
++
++    return NULL;
++}""",
++    """static const char *gl_format_name(GLenum format)
++{
++    switch (format) {
++    case GL_RED: return "GL_RED";
++    case GL_RG: return "GL_RG";
++    case GL_RED_INTEGER: return "GL_RED_INTEGER";
++    case GL_RG_INTEGER: return "GL_RG_INTEGER";
++    case GL_LUMINANCE: return "GL_LUMINANCE";
++    case GL_LUMINANCE_ALPHA: return "GL_LUMINANCE_ALPHA";
++    default: return "unknown";
++    }
++}
++
++static const char *gl_internal_format_name(GLint internal_format)
++{
++    switch (internal_format) {
++    case GL_R8: return "GL_R8";
++    case GL_RG8: return "GL_RG8";
++    case GL_R16: return "GL_R16";
++    case GL_RG16: return "GL_RG16";
++    case GL_R16UI: return "GL_R16UI";
++    case GL_RG16UI: return "GL_RG16UI";
++    case GL_LUMINANCE: return "GL_LUMINANCE";
++    case GL_LUMINANCE_ALPHA: return "GL_LUMINANCE_ALPHA";
++    default: return "unknown";
++    }
++}
++
++static const char *gl_type_name(GLenum type)
++{
++    switch (type) {
++    case GL_UNSIGNED_BYTE: return "GL_UNSIGNED_BYTE";
++    case GL_UNSIGNED_SHORT: return "GL_UNSIGNED_SHORT";
++    default: return "unknown";
++    }
++}
++
++static const char *ctype_name(enum ra_ctype ctype)
++{
++    switch (ctype) {
++    case RA_CTYPE_UNORM: return "unorm";
++    case RA_CTYPE_UINT: return "uint";
++    case RA_CTYPE_FLOAT: return "float";
++    default: return "unknown";
++    }
++}
++
++static const struct ra_format *select_ios_gl_format(struct ra_hwdec_mapper *mapper,
++                                                    const struct ra_format *fmt,
++                                                    int plane)
++{
++    GL *gl = ra_gl_get(mapper->ra);
++    GLint internal_format;
++    GLenum format;
++    GLenum type;
++    ra_gl_get_format(fmt, &internal_format, &format, &type);
++
++    if (mapper->dst_params.imgfmt == IMGFMT_P010) {
++        bool has_norm16 = gl->mpgl_caps & MPGL_CAP_EXT16;
++        bool normalized_p010_plane =
++            fmt->ctype == RA_CTYPE_UNORM &&
++            ((plane == 0 && internal_format == GL_R16 && format == GL_RED) ||
++             (plane == 1 && internal_format == GL_RG16 && format == GL_RG));
++        bool integer_p010_plane =
++            fmt->ctype == RA_CTYPE_UINT &&
++            ((plane == 0 && internal_format == GL_R16UI && format == GL_RED_INTEGER) ||
++             (plane == 1 && internal_format == GL_RG16UI && format == GL_RG_INTEGER));
++
++        MP_VERBOSE(mapper,
++                   "iOS VT-GL p010 plane %d GL_EXT_texture_norm16=%s candidate=%s/%s/%s (%s, %s).\\n",
++                   plane, has_norm16 ? "yes" : "no",
++                   gl_internal_format_name(internal_format),
++                   gl_format_name(format), gl_type_name(type),
++                   fmt->name, ctype_name(fmt->ctype));
++
++        if (normalized_p010_plane && has_norm16) {
++            MP_VERBOSE(mapper,
++                       "iOS VT-GL p010 plane %d uses normalized GLES3 texture format %s/%s/%s (%s).\\n",
++                       plane, gl_internal_format_name(internal_format),
++                       gl_format_name(format), gl_type_name(type), fmt->name);
++            return fmt;
++        }
++
++        if (integer_p010_plane) {
++            MP_VERBOSE(mapper,
++                       "iOS VT-GL p010 plane %d uses GLES3 integer texture format %s/%s/%s (%s); renderer samples as usampler2D and normalizes.\\n",
++                       plane, gl_internal_format_name(internal_format),
++                       gl_format_name(format), gl_type_name(type), fmt->name);
++            return fmt;
++        }
++
++        if (!normalized_p010_plane || !has_norm16) {
++            MP_ERR(mapper,
++                   "iOS VT-GL p010 requires normalized GL_R16/GL_RG16 with GL_EXT_texture_norm16 or GLES3 integer GL_R16UI/GL_RG16UI; refusing zero-copy mapping.\\n");
++            return NULL;
++        }
++
++        return NULL;
++    }
++
++    if (gl->es >= 300 && (format == GL_RED || format == GL_RG)) {
++        MP_VERBOSE(mapper,
++                   "iOS VT-GL plane %d uses GLES3 texture format %s/%s/%s (%s).\\n",
++                   plane, gl_internal_format_name(internal_format),
++                   gl_format_name(format), gl_type_name(type), fmt->name);
++        return fmt;
++    }
++
++    GLenum requested_format = format;
++    GLint requested_internal_format = internal_format;
++
++    if (format == GL_RED) {
++        format = internal_format = GL_LUMINANCE;
++    } else if (format == GL_RG) {
++        format = internal_format = GL_LUMINANCE_ALPHA;
++    } else {
++        MP_VERBOSE(mapper,
++                   "iOS VT-GL plane %d keeps texture format %s/%s/%s (%s).\\n",
++                   plane, gl_internal_format_name(internal_format),
++                   gl_format_name(format), gl_type_name(type), fmt->name);
++        return fmt;
++    }
++
++    for (int n = 0; n < mapper->ra->num_formats; n++) {
++        const struct ra_format *fmt2 = mapper->ra->formats[n];
++        GLint internal_format2;
++        GLenum format2;
++        GLenum type2;
++        ra_gl_get_format(fmt2, &internal_format2, &format2, &type2);
++        if (internal_format2 == internal_format &&
++            format2 == format && type2 == type) {
++            MP_VERBOSE(mapper,
++                       "iOS VT-GL plane %d falls back from %s/%s/%s (%s) to GLES2 texture format %s/%s/%s (%s).\\n",
++                       plane, gl_internal_format_name(requested_internal_format),
++                       gl_format_name(requested_format), gl_type_name(type), fmt->name,
++                       gl_internal_format_name(internal_format2),
++                       gl_format_name(format2), gl_type_name(type2), fmt2->name);
++            return fmt2;
++        }
++    }
++
++    return NULL;
++}""",
++    "iOS VT-GL GLES3 texture format selection",
++)
++replace_once(
++    "video/out/hwdec/hwdec_ios_gl.m",
++    """    struct priv *p = mapper->priv;
++
++    for (int n = 0; n < p->desc.num_planes; n++) {
++        p->desc.planes[n] = find_la_variant(mapper->ra, p->desc.planes[n]);""",
++    """    struct priv *p = mapper->priv;
++
++    MP_VERBOSE(mapper, "iOS VT-GL mapper dst imgfmt=%s.\\n",
++               mp_imgfmt_to_name(mapper->dst_params.imgfmt));
++
++    for (int n = 0; n < p->desc.num_planes; n++) {
++        p->desc.planes[n] = select_ios_gl_format(mapper, p->desc.planes[n], n);""",
++    "iOS VT-GL mapper format logging",
++)
++replace_once(
++    "video/out/hwdec/hwdec_ios_gl.m",
++    """        if (!p->desc.planes[n] || p->desc.planes[n]->ctype != RA_CTYPE_UNORM) {
++            MP_ERR(mapper, "Format unsupported.\\n");
++            return -1;
++        }""",
++    """        if (!p->desc.planes[n] ||
++            (p->desc.planes[n]->ctype != RA_CTYPE_UNORM &&
++             p->desc.planes[n]->ctype != RA_CTYPE_UINT)) {
++            MP_ERR(mapper, "Format unsupported.\\n");
++            return -1;
++        }""",
++    "iOS VT-GL mapper accepts uint plane textures",
++)
++replace_once(
++    "video/out/hwdec/hwdec_ios_gl.m",
++    """        gl->BindTexture(GL_TEXTURE_2D, CVOpenGLESTextureGetName(p->gl_planes[i]));
++        gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        gl->BindTexture(GL_TEXTURE_2D, 0);""",
++    """        GLint filter = fmt->ctype == RA_CTYPE_UINT ? GL_NEAREST : GL_LINEAR;
++        gl->BindTexture(GL_TEXTURE_2D, CVOpenGLESTextureGetName(p->gl_planes[i]));
++        gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
++        gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
++        gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        gl->BindTexture(GL_TEXTURE_2D, 0);""",
++    "iOS VT-GL integer texture sampling uses nearest filtering",
++)
++replace_once(
++    "video/out/hwdec/hwdec_ios_gl.m",
++    """            .format = fmt,
++            .render_src = true,
++            .src_linear = true,
++        };""",
++    """            .format = fmt,
++            .render_src = true,
++            .src_linear = fmt->linear_filter,
++        };""",
++    "iOS VT-GL wrapped texture records filterability",
++)
++replace_once(
++    "video/out/gpu/video.c",
++    """    char color_swizzle[5];
++    bool use_integer_conversion;""",
++    """    char color_swizzle[5];
++    bool logged_videotoolbox_chroma_swizzle;
++    bool use_integer_conversion;""",
++    "iOS VT-GL chroma swizzle log guard",
++)
++replace_once(
++    "video/out/gpu/video.c",
++    """static const char *plane_names[] = {
++    [PLANE_NONE] = "unknown",
++    [PLANE_RGB] = "rgb",
++    [PLANE_LUMA] = "luma",
++    [PLANE_CHROMA] = "chroma",
++    [PLANE_ALPHA] = "alpha",
++    [PLANE_XYZ] = "xyz",
++};""",
++    """static const char *plane_names[] = {
++    [PLANE_NONE] = "unknown",
++    [PLANE_RGB] = "rgb",
++    [PLANE_LUMA] = "luma",
++    [PLANE_CHROMA] = "chroma",
++    [PLANE_ALPHA] = "alpha",
++    [PLANE_XYZ] = "xyz",
++};
++
++static const char *ra_ctype_name(enum ra_ctype ctype)
++{
++    switch (ctype) {
++    case RA_CTYPE_UNORM: return "unorm";
++    case RA_CTYPE_UINT: return "uint";
++    case RA_CTYPE_FLOAT: return "float";
++    default: return "unknown";
++    }
++}""",
++    "iOS VT-GL renderer ctype diagnostics",
++)
++replace_once(
++    "video/out/gpu/video.c",
++    """static const char *get_tex_swizzle(struct image *img)
++{
++    if (!img->tex)
++        return "rgba";
++    if (img->tex->params.format->luminance_alpha)
++        return "raaa";
++    return img->tex->params.format->ordered ? "rgba" : "bgra";
++}""",
++    """static bool is_videotoolbox_chroma_texture(struct gl_video *p, struct image *img)
++{
++    return p->hwdec_mapper && p->hwdec_mapper->owner &&
++           p->hwdec_mapper->owner->driver &&
++           strcmp(p->hwdec_mapper->owner->driver->name, "videotoolbox") == 0 &&
++           img->type == PLANE_CHROMA && img->components == 2 && img->tex;
++}
++
++static const char *get_tex_swizzle(struct image *img)
++{
++    if (!img->tex)
++        return "rgba";
++    if (img->tex->params.format->luminance_alpha)
++        return "raaa";
++    return img->tex->params.format->ordered ? "rgba" : "bgra";
++}""",
++    "iOS VT-GL chroma texture detection",
++)
++replace_once(
++    "video/out/gpu/video.c",
++    """    p->plane_count = p->ra_format.num_planes;
++
++    p->has_alpha = false;""",
++    """    p->plane_count = p->ra_format.num_planes;
++
++    for (int n = 0; n < p->ra_format.num_planes; n++)
++        p->use_integer_conversion |= p->ra_format.planes[n]->ctype == RA_CTYPE_UINT;
++
++    p->has_alpha = false;""",
++    "iOS VT-GL renderer tracks hwdec integer conversion",
++)
++replace_once(
++    "video/out/gpu/video.c",
++    """    p->color_swizzle[4] = '\\0';""",
++    """    p->color_swizzle[4] = '\\0';
++
++    MP_VERBOSE(p, "Renderer texture format: imgfmt=%s color_swizzle=%s component_type=%s component_bits=%d component_pad=%d integer_conversion=%s\\n",
++               mp_imgfmt_to_name(p->image_params.imgfmt), p->color_swizzle,
++               ra_ctype_name(p->ra_format.component_type),
++               p->ra_format.component_bits, p->ra_format.component_pad,
++               p->use_integer_conversion ? "yes" : "no");
++    p->logged_videotoolbox_chroma_swizzle = false;""",
++    "iOS VT-GL renderer swizzle logging",
++)
++replace_once(
++    "video/out/gpu/video.c",
++    """    const char *tex_fmt = get_tex_swizzle(&img);""",
++    """    const char *tex_fmt = get_tex_swizzle(&img);
++    if (is_videotoolbox_chroma_texture(p, &img) &&
++        !p->logged_videotoolbox_chroma_swizzle)
++    {
++        p->logged_videotoolbox_chroma_swizzle = true;
++        MP_VERBOSE(p, "VideoToolbox chroma texture swizzle %s (format=%s luminance_alpha=%d ordered=%d).\\n",
++                   tex_fmt, img.tex->params.format->name,
++                   img.tex->params.format->luminance_alpha,
++                   img.tex->params.format->ordered);
++    }""",
++    "iOS VT-GL chroma swizzle logging",
++)
++print("patched mpv iOS VideoToolbox GL source selection and diagnostics")
++PY
++fi
+-opts="-Dlibmpv=true \
++opts="-Dlibmpv=true -Ddefault_library=shared -Dvulkan=disabled \
+                 -Dspirv-cross=disabled \
+                 -Dzimg=disabled \
+                 -Djpeg=disabled \
+@@ -12,14 +12,19 @@ if [[ ! -z $GPL_SWITCH ]]; then
+ else
+     opts="$opts -Dgpl=false"
+ fi
+-git apply $ROOT/patch/mpv/molten-vk-context.patch || true
++true # molten patch skipped (GL-only)
+ if [[ "$PLATFORM" == "maccatalyst" || ("$PLATFORM" == "macos" && $ARCH = "arm64") ]]; then
+     opts="$opts -Dlua=disabled"
+ else
+-    opts="$opts -Dlua=luajit"
++    opts="$opts -Dlua=disabled"
+ fi
+ if [[ "$PLATFORM" != "macos" ]]; then
+-    opts="$opts -Dswift-build=disabled -Dvideotoolbox-gl=disabled -Dios-gl=enabled"
++    opts="$opts -Dswift-build=disabled -Dvideotoolbox-gl=enabled -Dios-gl=enabled -Dcoreaudio=disabled -Davfoundation=disabled -Daudiounit=enabled"
++    LDFLAGS="$LDFLAGS -framework CoreText -framework CoreFoundation -framework CoreVideo -framework OpenGLES"
+ fi
+-meson setup $BUILDDIR $MESON_COMMON_OPTIONS $opts -Dswift-flags="-sdk $SDKPATH -target $ARCH-apple-macos10.15"
++if [ -f "$BUILDDIR/build.ninja" ]; then
++    meson setup --reconfigure $BUILDDIR $MESON_COMMON_OPTIONS $opts -Dswift-flags="-sdk $SDKPATH -target $ARCH-apple-macos10.15"
++else
++    meson setup $BUILDDIR $MESON_COMMON_OPTIONS $opts -Dswift-flags="-sdk $SDKPATH -target $ARCH-apple-macos10.15"
++fi
+ meson compile -C $BUILDDIR
+diff --git a/scripts/uchardet-build b/scripts/uchardet-build
+index e074af7..a653b34 100755
+--- a/scripts/uchardet-build
++++ b/scripts/uchardet-build
+@@ -2,6 +2,7 @@
+ 
+ # platform == .maccatalyst ? "-DENABLE_MONOTONIC_CLOCK=0" : "-DENABLE_MONOTONIC_CLOCK=1",
+ cmake $SRC/$1  -Wno-dev \
++             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+              -Ddefault_library=static \
+              -DCMAKE_VERBOSE_MAKEFILE=0 \
+              -DBUILD_SHARED_LIBS=false \
