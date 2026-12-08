@@ -419,6 +419,7 @@ rm -rf patches/mpv
 
 # mbedtls: the libraries and headers alone. The harness's `make install` also builds the test programs,
 # whose certificates need jinja2 on the host.
+# Its TLS 1.3, on by default, keeps keys in a store shared by every connection, which needs threading support.
 cat > scripts/mbedtls.sh <<'MBEDTLS'
 #!/bin/bash -e
 . ../../include/depinfo.sh
@@ -429,6 +430,8 @@ case "$1" in
 	*) exit 255 ;;
 esac
 make clean
+python3 scripts/config.py set MBEDTLS_THREADING_C
+python3 scripts/config.py set MBEDTLS_THREADING_PTHREAD
 make CFLAGS=-fPIC -j$cores lib
 mkdir -p "$prefix_dir/include" "$prefix_dir/lib"
 cp -R include/mbedtls include/psa "$prefix_dir/include/"
