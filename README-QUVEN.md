@@ -6,10 +6,10 @@ Quven Android and iOS clients; publishing the modified sources here satisfies li
 §6 source offer.
 
 Two branches carry changes, both based on upstream master and kept in sync via periodic merges.
-`master` holds exactly the source of the libmpv the Android client ships, with the build patches
-below:
+`master` follows upstream mpv and carries no changes. Each client is built from a pinned revision of
+its branch, with the build patches below; the revisions are listed on the front page of this fork.
 
-- **`quven/android-vk-interop`** — the Android MediaCodec/Vulkan interop below; `master` follows it.
+- **`quven/android-vk-interop`** — the Android MediaCodec/Vulkan interop below.
 - **`quven/metal-context`** — everything above plus the iOS/macOS Metal integration below.
 
 ## Build patches
