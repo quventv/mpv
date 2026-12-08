@@ -87,7 +87,7 @@ Quven selects this path on 64-bit devices with Vulkan 1.3. Other devices use `gp
 ### Dolby Vision metadata
 
 FFmpeg's MediaCodec decoder does not attach the Dolby Vision RPU to its frames.
-[`quven-ffmpeg-dovi-mediacodec.patch`](https://github.com/quventv/mpv/tree/quven/android-vk-interop/quven-patches/ffmpeg)
+[`quven-ffmpeg-dovi-mediacodec.patch`](https://github.com/quventv/mpv/blob/quven/android-vk-interop/quven-build/quven-ffmpeg-dovi-mediacodec.patch)
 reads it from each HEVC packet and attaches it to the matching output frame. It applies to FFmpeg n8.1.2.
 
 On the compute path the picture is already RGB when libplacebo receives it, so Dolby Vision reshaping is switched off.
@@ -167,9 +167,26 @@ dynamic library.
 | libplacebo | v7.360.1 | [quventv/libplacebo](https://github.com/quventv/libplacebo) at `fde68d10` |
 | Further libraries | shaderc 2026.2, libdovi 3.3.2 | libass 0.17.5, HarfBuzz 14.2.1, MoltenVK 1.4.1 |
 
-The Android harness patch is in `quven-patches/media-kit` on the Android branch. The Apple build also edits some sources
-as it compiles: it adds a MoltenVK context as a fallback, removes the EDR calls from the tvOS build and adjusts the iOS
-OpenGL ES path. The build scripts and patches of any released app are available on request at info@quven.tv.
+The scripts that produce these artefacts, with their patches, are published in `quven-build` on each branch:
+
+| Platform | Script | Patches |
+|---|---|---|
+| Android | [`build-libmpv-android.sh`](https://github.com/quventv/mpv/blob/quven/android-vk-interop/quven-build/build-libmpv-android.sh) | `media-kit-lgpl-mpv041.patch`, `quven-ffmpeg-dovi-mediacodec.patch` |
+| Apple | [`build-libmpv-apple.sh`](https://github.com/quventv/mpv/blob/quven/metal-context/quven-build/build-libmpv-apple.sh) | `karelrooted-lgpl-mpv041-apple.patch` |
+
+```sh
+# Android, from a macOS or Linux host
+git clone --branch quven/android-vk-interop https://github.com/quventv/mpv.git
+mpv/quven-build/build-libmpv-android.sh --abi arm64
+
+# Apple, from macOS with Xcode
+git clone --branch quven/metal-context https://github.com/quventv/mpv.git
+mpv/quven-build/build-libmpv-apple.sh --platform ios
+```
+
+Each script fetches its pinned sources and writes the library under `quven-build`. The Apple script also edits some
+sources as it compiles: it adds a MoltenVK context as a fallback, removes the EDR calls from the tvOS build and adjusts
+the iOS OpenGL ES path.
 
 ## Licence
 
