@@ -81,8 +81,8 @@ Requirements: Android 8 (API 26), `VK_ANDROID_external_memory_android_hardware_b
 timeline semaphores. Vulkan entry points newer than 1.0 are resolved at run time, so the library still loads on older
 Android releases.
 
-Quven selects this path on 64-bit devices with Vulkan 1.3. Other devices use `gpu-context=android` with
-`mediacodec-copy`.
+Quven selects this path on 64-bit devices with Vulkan 1.3. Where its player uses libmpv on other devices, it renders
+with `gpu-context=android` and `mediacodec-copy`.
 
 ### Dolby Vision metadata
 
@@ -98,7 +98,7 @@ The brightness metadata of each scene still drives tone mapping.
 The upstream GL interop, `hwdec_aimagereader`, is changed on this branch:
 
 * the GPU waits on the decoder's fence before sampling a frame, where the driver supports it;
-* a buffer returns to MediaCodec only after the draw that sampled it has completed;
+* a buffer returns to MediaCodec once the draw that sampled it has completed, or after 100 ms;
 * the external texture stays bound between frames;
 * the image reader holds five images instead of three.
 
@@ -152,20 +152,21 @@ The fork builds with Meson, as mpv does. Add the options for the target platform
 
 | Platform | Meson options | Dependency |
 |---|---|---|
-| Android | `-Dlibmpv=true -Dvulkan=enabled -Dandroid-media-ndk=enabled` | libplacebo built with Vulkan and `vk-proc-addr` |
+| Android | `-Dlibmpv=true -Dvulkan=enabled -Dandroid-media-ndk=enabled` | Vulkan headers 1.4.309 or later; libplacebo built with Vulkan and `vk-proc-addr` |
 | Apple | `-Dlibmpv=true -Dmetal=enabled -Dvideotoolbox-pl=enabled` | [quventv/libplacebo](https://github.com/quventv/libplacebo) built with `-Dmetal=enabled` |
 
 ## Quven builds
 
 Both are LGPL builds (`-Dgpl=false`, FFmpeg without GPL or non-free components) on FFmpeg n8.1.2, linked into a single
-dynamic library.
+dynamic library. FFmpeg is configured with `--enable-version3`, so each binary as a whole falls under version 3 of the
+LGPL.
 
 | | Android | Apple |
 |---|---|---|
 | Artefact | `libmpv.so` for arm64-v8a and armeabi-v7a | `libmpv.xcframework` for iOS and tvOS 13 or later |
 | Build harness | [libmpv-android-video-build](https://github.com/media-kit/libmpv-android-video-build) at `1ecf5100` | [karelrooted/libmpv](https://github.com/karelrooted/libmpv) at `3e370bb6` |
 | libplacebo | v7.360.1 | [quventv/libplacebo](https://github.com/quventv/libplacebo) at `fde68d10` |
-| Further libraries | shaderc 2026.2, libdovi 3.3.2 | libass 0.17.5, HarfBuzz 14.2.1, MoltenVK 1.4.1 |
+| Further libraries | shaderc 2026.2, libdovi 3.3.2 | shaderc 2026.2, libdovi 3.3.2, SPIRV-Cross 1.4.350.1, libass 0.17.5, HarfBuzz 14.2.1, MoltenVK 1.4.1 |
 
 The scripts that produce these artefacts, with their patches, are published in `quven-build` on each branch:
 
