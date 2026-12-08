@@ -38,12 +38,13 @@
 #     QUVEN_MPV_REPO=https://github.com/quventv/mpv.git  QUVEN_MPV_REF=<pinned commit>
 #         mpv source = the Quven fork (upstream master base + the Quven interop commits), same
 #         repo/pin pattern as build-libmpv-android.sh. Advance both pins together.
-#     V_MPV=v0.41.0  the fork's base release: drives the framework version + the embedded
-#         version-string verification only (the fork's MPV_VERSION is "0.41.0-UNKNOWN").
-#     V_FFMPEG=n8.1.2  V_LIBPLACEBO=v7.360.1  V_HARFBUZZ=14.2.1  V_LIBASS=0.17.5
+#     V_MPV=v0.42.0  the fork's base version: drives the framework version + the embedded
+#         version-string verification only (the fork's MPV_VERSION is "0.42.0-UNKNOWN").
+#     QUVEN_LIBPLACEBO_REF=<pinned commit>  V_FFMPEG=n9.1  V_HARFBUZZ=15.2.0  V_LIBASS=0.17.5
+#     V_FREETYPE=VER-2-15-0  V_FRIBIDI=v1.0.18  V_LCMS=lcms2.20  V_DAV1D=1.5.5  V_UCHARDET=v0.0.8
 #   Toolchain + target:
 #     KAREL_SHA=<pinned>     karelrooted/libmpv commit (the build harness this delta patches)
-#     MIN_OS=13.0            minimum deployment target of the slice (iOS or tvOS)
+#     MIN_OS=15.0            minimum deployment target of the slice (iOS or tvOS)
 #     (architectures, SDK, harness platform and Rust targets follow --platform; see platform_profile)
 #     BUILD_LIBS="..."       dependency-ordered GL-only LGPL build set
 #   Output identity + locations:
@@ -56,7 +57,7 @@
 #             Full command output is mirrored to $WORKDIR/build-libmpv-apple.log.
 #
 # WHY THIS IS NOT A ONE-LINE VERSION BUMP — the walls the patch + this script encode (each was a
-# real failure climbing mpv 0.36->0.41 + FFmpeg 6->8.1.2 on a current Xcode/iOS SDK):
+# real failure on a current Xcode/iOS SDK):
 #   - libplacebo became MANDATORY in mpv 0.41, and its public vulkan.h needs the Vulkan-Headers
 #     submodule even with Vulkan disabled (Android's NDK ships vulkan.h; the iOS SDK does not);
 #   - FFmpeg's --enable-libplacebo wants a Vulkan-built libplacebo, so FFmpeg drops libplacebo
@@ -82,32 +83,37 @@ export PATH
 KAREL_REPO="${KAREL_REPO:-https://github.com/karelrooted/libmpv}"
 KAREL_SHA="${KAREL_SHA:-3e370bb6763194050dca955dc3ce40465fc5aa6e}"
 QUVEN_MPV_REPO="${QUVEN_MPV_REPO:-https://github.com/quventv/mpv.git}"
-# quven/metal-context head: base c532c27d2e + the Metal gpu-context + hwdec_vt metal support
-# + reconfigure-the-vo-on-CAMetalLayer-resize (rotation/fullscreen) + render-path diagnostics
-# + the 2026-07-11 android-vk-interop audit merge + frame-mirror option docs + upstream to 2026-10-16
-QUVEN_MPV_REF="${QUVEN_MPV_REF:-fa3111df418c5e9970705de2412604ce31e7d60e}"
+# quven/metal-context head: upstream with the Metal gpu-context, hwdec_vt Metal support, the vo reconfigured when
+# the CAMetalLayer resizes (rotation, fullscreen), render-path diagnostics and the frame-mirror options.
+QUVEN_MPV_REF="${QUVEN_MPV_REF:-bb29c88a5c5858de116307e5eee2c067cb34c8ab}"
 QUVEN_LIBPLACEBO_REPO="${QUVEN_LIBPLACEBO_REPO:-https://github.com/quventv/libplacebo.git}"
-# quven/metal-backend head: v7.360.1 + native Metal backend + fp16 LUT fallback + audit fixes
-# + swapchain diagnostic logging + the 2026-07-11 mirror-pool/cmdbuf-sweep/validation fixes
-QUVEN_LIBPLACEBO_REF="${QUVEN_LIBPLACEBO_REF:-fde68d10134ed8d6c07caca56af53ec50b68d155}"
-V_MPV="${V_MPV:-v0.41.0}"
-V_FFMPEG="${V_FFMPEG:-n8.1.2}"
-V_HARFBUZZ="${V_HARFBUZZ:-14.2.1}"
+# quven/metal-backend head: libplacebo past v7.387.0 with the native Metal backend, fp16 LUT fallback, swapchain
+# diagnostics and the mirror-pool, command-buffer sweep and validation fixes.
+QUVEN_LIBPLACEBO_REF="${QUVEN_LIBPLACEBO_REF:-fc7de37094c5f2cf8cfada8026539cbe888ed899}"
+V_MPV="${V_MPV:-v0.42.0}"
+V_FFMPEG="${V_FFMPEG:-n9.1}"
+V_HARFBUZZ="${V_HARFBUZZ:-15.2.0}"
 V_LIBASS="${V_LIBASS:-0.17.5}"
-MIN_OS="${MIN_OS:-13.0}"
+# The harness pins these to 2023 commits of its own; the tags below replace them.
+V_FREETYPE="${V_FREETYPE:-VER-2-15-0}"
+V_FRIBIDI="${V_FRIBIDI:-v1.0.18}"
+V_LCMS="${V_LCMS:-lcms2.20}"
+V_DAV1D="${V_DAV1D:-1.5.5}"
+V_UCHARDET="${V_UCHARDET:-v0.0.8}"
+# The libc++ of current Xcode warns below 15, and shaderc builds with warnings as errors.
+MIN_OS="${MIN_OS:-15.0}"
 BUILD_LIBS_EXPLICIT="${BUILD_LIBS:+1}"
 BUILD_LIBS="${BUILD_LIBS:-freetype fribidi harfbuzz libass littlecms libdav1d shaderc libdovi spirv-cross libplacebo ffmpeg uchardet mpv}"
 FW_NAME="${FW_NAME:-libmpv}"
 BUNDLE_ID="${BUNDLE_ID:-tv.quven.libmpv}"
-KAREL_DEPS="Vendor/freetype Vendor/fribidi Vendor/littlecms Vendor/libdav1d Vendor/uchardet"
 
 # Vulkan (MoltenVK) + Dolby Vision additions. mpv renders via vo=gpu-next + the karelrooted MoltenVK
 # gpu-context (--wid = CAMetalLayer); shaderc = libplacebo's runtime SPIR-V compiler; libdovi = the
 # Dolby Vision RPU mapper (pkg-config "dovi"). GL (render.h / videotoolbox-gl) stays enabled alongside.
-MOLTENVK_TAG="${MOLTENVK_TAG:-v1.4.1}"
-SHADERC_TAG="${SHADERC_TAG:-v2026.2}"
-SPIRV_CROSS_TAG="${SPIRV_CROSS_TAG:-vulkan-sdk-1.4.350.1}"
-LIBDOVI_TAG="${LIBDOVI_TAG:-libdovi-3.3.2}"
+MOLTENVK_TAG="${MOLTENVK_TAG:-v1.4.2}"
+SHADERC_TAG="${SHADERC_TAG:-v2026.5}"
+SPIRV_CROSS_TAG="${SPIRV_CROSS_TAG:-vulkan-sdk-1.4.363.0}"
+LIBDOVI_TAG="${LIBDOVI_TAG:-libdovi-3.4.0}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd -P)"
@@ -490,8 +496,11 @@ acquire_libplacebo_fork
 acquire Vendor/ffmpeg     https://github.com/FFmpeg/FFmpeg.git               "$V_FFMPEG"
 acquire Vendor/harfbuzz   https://github.com/harfbuzz/harfbuzz.git           "$V_HARFBUZZ"
 acquire Vendor/libass     https://github.com/libass/libass.git               "$V_LIBASS"
-step "initialising stable dependency submodules ($KAREL_DEPS)"
-git submodule update --init --depth 1 $KAREL_DEPS || die "submodule init failed"
+acquire Vendor/freetype   https://github.com/freetype/freetype.git           "$V_FREETYPE"
+acquire Vendor/fribidi    https://github.com/fribidi/fribidi.git             "$V_FRIBIDI"
+acquire Vendor/littlecms  https://github.com/mm2/Little-CMS.git              "$V_LCMS"
+acquire Vendor/libdav1d   https://code.videolan.org/videolan/dav1d.git       "$V_DAV1D"
+acquire Vendor/uchardet   https://gitlab.freedesktop.org/uchardet/uchardet.git "$V_UCHARDET"
 # libplacebo needs glad (GL loader) + Vulkan-Headers (its public vulkan.h, even with Vulkan off);
 # NOT --recursive, which slowly fetches the otherwise-unused Vulkan-Headers tree and stalls.
 step "initialising libplacebo GL submodules (glad, fast_float, jinja, markupsafe, Vulkan-Headers)"
@@ -516,6 +525,10 @@ if [ ! -f "$MOLTENVK_LIB" ]; then
     || die "MoltenVK $MOLTENVK_TAG fetch/extract failed"
 fi
 [ -f "$MOLTENVK_LIB" ] || die "MoltenVK libMoltenVK.a missing after fetch: $MOLTENVK_LIB"
+# The licence sits above the folders extracted from the release archive.
+[ -f "$MOLTENVK_STAGE/LICENSE" ] \
+  || curl -fsSL -o "$MOLTENVK_STAGE/LICENSE" "https://raw.githubusercontent.com/KhronosGroup/MoltenVK/$MOLTENVK_TAG/LICENSE" \
+  || die "MoltenVK $MOLTENVK_TAG licence fetch failed"
 # IOKit backs MoltenVK where the SDK has it; the tvOS device SDK has none.
 QUVEN_VK_FRAMEWORKS="-framework Metal -framework IOSurface -framework QuartzCore -framework Foundation -framework CoreGraphics -framework UIKit"
 [ -d "$SDK_PATH/System/Library/Frameworks/IOKit.framework" ] && QUVEN_VK_FRAMEWORKS="$QUVEN_VK_FRAMEWORKS -framework IOKit"
@@ -530,6 +543,9 @@ grep -q "$(printf '\r')" "$PATCH" && die "patch has CRLF line endings, restore i
 git apply --check --whitespace=nowarn "$PATCH" || die "failed to validate $PATCH against karelrooted @ $KAREL_SHA"
 git apply --whitespace=nowarn "$PATCH" || die "failed to apply $PATCH against karelrooted @ $KAREL_SHA"
 ok "delta applied (mpv shared+GL+audiounit, ffmpeg LGPL+securetransport, freetype png-off, libplacebo GL+lc++)"
+# The harness writes 13.0 into the iOS and tvOS compile and link flags, the final link of mpv included.
+sed -i '' "s/MIN_VERSION=\"13\.0\"/MIN_VERSION=\"$MIN_OS\"/" build.sh
+grep -q "MIN_VERSION=\"$MIN_OS\"" build.sh || die "failed to set the harness minimum to $MIN_OS"
 # The cross-file ships no -isysroot, so meson-generated objects default to the host (macOS). Inject
 # the slice's SDK + min version into each compiler array (Python, not sed: the regex alternation
 # (c|cpp|objc|objcpp) collides with a sed delimiter). Resolved per-machine, never hardcoded.
@@ -1000,7 +1016,10 @@ PLIST
 LICENSE_TMP="$PKG/LICENSE"
 step "stage license texts for mpv, FFmpeg, and static dependency graph"
 : > "$LICENSE_TMP"
-for dep in Vendor/mpv Vendor/ffmpeg Vendor/libplacebo Vendor/libass Vendor/libdav1d Vendor/freetype Vendor/fribidi Vendor/harfbuzz Vendor/littlecms Vendor/uchardet; do
+# Every library linked into the framework, the shader compiler, the Dolby Vision mapper and MoltenVK included.
+for dep in Vendor/mpv Vendor/ffmpeg Vendor/libplacebo Vendor/libass Vendor/libdav1d Vendor/freetype Vendor/fribidi Vendor/harfbuzz Vendor/littlecms Vendor/uchardet \
+           Vendor/shaderc Vendor/shaderc/third_party/glslang Vendor/shaderc/third_party/spirv-tools Vendor/shaderc/third_party/spirv-headers \
+           Vendor/spirv-cross Vendor/libdovi/dolby_vision "$MOLTENVK_STAGE"; do
   found=0
   for L in "$dep"/LICENSE "$dep"/LICENSE.* "$dep"/COPYING "$dep"/COPYING.LGPL* "$dep"/COPYING.LESSER* "$dep"/COPYRIGHT* "$dep"/Copyright* "$dep"/NOTICE*; do
     [ -f "$L" ] || continue
@@ -1013,7 +1032,7 @@ for dep in Vendor/mpv Vendor/ffmpeg Vendor/libplacebo Vendor/libass Vendor/libda
         ;;
     esac
     found=1
-    { echo "===== $L ====="; cat "$L"; echo; } >> "$LICENSE_TMP"
+    { echo "===== ${L/#$MOLTENVK_STAGE/MoltenVK} ====="; cat "$L"; echo; } >> "$LICENSE_TMP"
   done
   [ "$found" -eq 1 ] || die "missing license files for $dep"
 done
@@ -1043,6 +1062,12 @@ OTOOL_LIBS="$(otool -L "$BIN" 2>/dev/null)"
 grep -q 'CoreText.framework/CoreText' <<<"$OTOOL_LIBS" || die "$FW_NAME is not linked to CoreText"
 grep -q 'CoreFoundation.framework/CoreFoundation' <<<"$OTOOL_LIBS" || die "$FW_NAME is not linked to CoreFoundation"
 ok "links CoreText/CoreFoundation for libass system fonts"
+# The binary and the framework's Info.plist must claim the same system.
+for arch in $ARCHS; do
+  CLAIMED="$(otool -arch "$arch" -l "$BIN" | awk '/LC_BUILD_VERSION/{found=1} found && $1 == "minos" {print $2; exit}')"
+  [ "$CLAIMED" = "$MIN_OS" ] || die "the $arch binary claims system ${CLAIMED:-unknown}, not $MIN_OS"
+done
+ok "claims system $MIN_OS on every architecture"
 STRS="$(strings "$BIN")"
 grep -q "FFmpeg version ${V_FFMPEG}" <<<"$STRS" || die "does not embed FFmpeg ${V_FFMPEG}"
 ok "embeds FFmpeg ${V_FFMPEG}"

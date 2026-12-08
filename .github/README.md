@@ -13,8 +13,8 @@ TV. It is [mpv](https://github.com/mpv-player/mpv) with the changes below; for e
 
 | Branch | Platform | Revision Quven builds |
 |---|---|---|
-| [`quven/android-vk-interop`](https://github.com/quventv/mpv/tree/quven/android-vk-interop) | Android | `b21e51b89447c4407355d0d1a70997b21124feca` |
-| [`quven/metal-context`](https://github.com/quventv/mpv/tree/quven/metal-context) | iOS, iPadOS, tvOS | `fa3111df418c5e9970705de2412604ce31e7d60e` |
+| [`quven/android-vk-interop`](https://github.com/quventv/mpv/tree/quven/android-vk-interop) | Android | `3f757cccbec8bf3374d5872c930ccf5a49305a94` |
+| [`quven/metal-context`](https://github.com/quventv/mpv/tree/quven/metal-context) | iOS, iPadOS, tvOS | `bb29c88a5c5858de116307e5eee2c067cb34c8ab` |
 | [`master`](https://github.com/quventv/mpv/tree/master) | Upstream mpv, unchanged | |
 
 The Metal branch also carries an older copy of the Android interop, so build Android from the Android branch.
@@ -49,7 +49,7 @@ MediaCodec renders into an `AImageReader`, and each `AHardwareBuffer` is importe
 
 FFmpeg's MediaCodec decoder drops the RPU.
 [This patch](https://github.com/quventv/mpv/blob/quven/android-vk-interop/quven-build/quven-ffmpeg-dovi-mediacodec.patch)
-(FFmpeg n8.1.2) reads it from the HEVC stream and puts it back on each frame. On the compute path the picture is already
+(FFmpeg n9.1) reads it from the HEVC stream and puts it back on each frame. On the compute path the picture is already
 RGB, so reshaping is off; scene brightness still drives tone mapping.
 
 ### OpenGL ES
@@ -115,12 +115,12 @@ mpv/quven-build/build-libmpv-apple.sh --platform ios
 
 | | Android | Apple |
 |---|---|---|
-| Output | `libmpv.so`, arm64-v8a and armeabi-v7a | `libmpv.xcframework`, iOS and tvOS 13+ |
+| Output | `libmpv.so`, arm64-v8a and armeabi-v7a | `libmpv.xcframework`, iOS and tvOS 15+ |
 | Based on | [libmpv-android-video-build](https://github.com/media-kit/libmpv-android-video-build) `1ecf5100` | [karelrooted/libmpv](https://github.com/karelrooted/libmpv) `3e370bb6` |
-| libplacebo | v7.360.1 | [quventv/libplacebo](https://github.com/quventv/libplacebo) `fde68d10` |
-| Also linked | shaderc 2026.2, libdovi 3.3.2 | shaderc 2026.2, libdovi 3.3.2, SPIRV-Cross 1.4.350.1, libass 0.17.5, HarfBuzz 14.2.1, MoltenVK 1.4.1 |
+| libplacebo | v7.387.0 | [quventv/libplacebo](https://github.com/quventv/libplacebo) `fc7de370` |
+| Also linked | shaderc 2026.5, libdovi 3.4.0, libass 0.17.5, HarfBuzz 15.2.0, FreeType 2.15.0, FriBidi 1.0.18, dav1d 1.5.5, FontConfig 2.18.4, Expat 2.11.0, libxml2 2.15.4, libiconv 1.19, Mbed TLS 3.6.8 | shaderc 2026.5, libdovi 3.4.0, SPIRV-Cross 1.4.363.0, libass 0.17.5, HarfBuzz 15.2.0, FreeType 2.15.0, FriBidi 1.0.18, dav1d 1.5.5, Little CMS 2.20, uchardet 0.0.8, MoltenVK 1.4.2 |
 
-Both use FFmpeg n8.1.2 and produce one dynamic library. While compiling, the Apple script also patches sources: it adds
+Both use FFmpeg n9.1 and produce one dynamic library. While compiling, the Apple script also patches sources: it adds
 a MoltenVK fallback context, drops the EDR calls on tvOS and fixes the iOS OpenGL ES path.
 
 ## Licence
