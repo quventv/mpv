@@ -989,6 +989,14 @@ rm -rf "${PKG:?}"; mkdir -p "$FW/Headers" "$FW/Modules"
 step "join ${#DYLIBS[@]} architecture(s) -> $FW_NAME.framework/$FW_NAME + set install_name @rpath"
 lipo -create "${DYLIBS[@]}" -output "$FW/$FW_NAME" || die "lipo could not join $ARCHS"
 install_name_tool -id "@rpath/$FW_NAME.framework/$FW_NAME" "$FW/$FW_NAME"
+# A simulator slice ships in no app and holds two architectures, whose local symbols take it past the 100 MB a Git
+# host accepts. Device slices keep theirs, which crash reports are read with. Stripping voids the ad hoc signature.
+case "$SDK_NAME" in
+  *simulator)
+    strip -x "$FW/$FW_NAME" || die "could not strip the simulator binary"
+    codesign --force --sign - "$FW/$FW_NAME" || die "could not sign the stripped simulator binary"
+    ;;
+esac
 step "stage public headers + module map ($(ls "$SCRATCH/$FIRST_ARCH/include/mpv/" | tr '\n' ' '))"
 cp "$SCRATCH/$FIRST_ARCH/include/mpv/"*.h "$FW/Headers/"
 {
