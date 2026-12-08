@@ -8,10 +8,8 @@
 [![Upstream](https://img.shields.io/badge/upstream-mpv--player%2Fmpv-691f69?style=flat-square&logo=mpv&logoColor=white)](https://github.com/mpv-player/mpv)
 ![Upstream merged](https://img.shields.io/badge/upstream%20merged-2026--10--16-444?style=flat-square)
 ![Android](https://img.shields.io/badge/Android-Vulkan-3DDC84?style=flat-square&logo=android&logoColor=white)
-![Apple](https://img.shields.io/badge/iOS%20%C2%B7%20tvOS-Metal-000?style=flat-square&logo=apple&logoColor=white)
+![Apple](https://img.shields.io/badge/iOS%20and%20tvOS-Metal-000?style=flat-square&logo=apple&logoColor=white)
 ![Last commit](https://img.shields.io/github/last-commit/quventv/mpv/quven%2Fandroid-vk-interop?style=flat-square)
-
-[Branches](#branches) &nbsp;·&nbsp; [Android](#android) &nbsp;·&nbsp; [Apple](#apple) &nbsp;·&nbsp; [Building](#building) &nbsp;·&nbsp; [Quven builds](#quven-builds) &nbsp;·&nbsp; [Licence](#licence)
 
 </div>
 
@@ -40,9 +38,7 @@ Everything else behaves as the [mpv manual](https://mpv.io/manual/master/) descr
 | [`quven/metal-context`](https://github.com/quventv/mpv/tree/quven/metal-context) | iOS, iPadOS and tvOS | `fa3111df418c5e9970705de2412604ce31e7d60e` |
 | [`master`](https://github.com/quventv/mpv/tree/master) | Upstream mpv, without changes | |
 
-> [!NOTE]
-> The Metal branch also contains an earlier version of the Android Vulkan interop. Android builds should use the Android
-> branch, which holds the later fixes.
+The Metal branch also carries an older copy of the Android interop. Build Android from the Android branch.
 
 ## Android
 
@@ -57,19 +53,9 @@ makes plain `hwdec=mediacodec` work under Vulkan:
 --vo=gpu-next --gpu-context=androidvk --hwdec=mediacodec
 ```
 
-```mermaid
-flowchart LR
-    A[MediaCodec] --> B[AImageReader]
-    B --> C[AHardwareBuffer<br/>imported as VkImage]
-    C -->|external format| D[Compute pass<br/>RGBA16 texture]
-    C -->|NV12 or P010| E[Planes wrapped<br/>directly]
-    D --> F[libplacebo]
-    E --> F
-```
-
 | Path | When it applies | State |
 |---|---|---|
-| Compute pass | The driver exposes decoder buffers as an opaque external format | In use. Recorded on a Samsung Galaxy S24 FE (Xclipse 940) |
+| Compute pass | The driver exposes decoder buffers as an opaque external format | In use. A Galaxy S24 FE (Xclipse 940) reports this kind |
 | Direct planes | The driver reports a standard two-plane format | Written, not yet exercised on hardware |
 
 The compute pass samples the buffer through a `VkSamplerYcbcrConversion` built from the model, range and chroma position
@@ -199,6 +185,4 @@ Problems that also occur with upstream mpv belong in the [upstream tracker](http
 
 ---
 
-<div align="center">
-<sub>Maintained by <a href="https://quven.tv">Quven Technologies S.R.L.</a> &nbsp;·&nbsp; info@quven.tv</sub>
-</div>
+Maintained by [Quven Technologies S.R.L.](https://quven.tv), info@quven.tv.
