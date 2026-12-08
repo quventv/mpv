@@ -1,17 +1,17 @@
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index ea9362b..d747482 100644
+index 0551370..d93544f 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
-@@ -44,6 +44,8 @@
- #include "jni.h"
- #include "mediacodec_wrapper.h"
- #include "mediacodecdec_common.h"
+@@ -36,6 +36,8 @@
+ #include "avcodec.h"
+ #include "codec_internal.h"
+ #include "decode.h"
 +#include "dovi_rpu.h"
 +#include "h2645_parse.h"
- 
- typedef struct MediaCodecH264DecContext {
- 
-@@ -56,13 +58,107 @@ typedef struct MediaCodecH264DecContext {
+ #include "h264_parse.h"
+ #include "h264_ps.h"
+ #include "hevc/parse.h"
+@@ -57,15 +59,108 @@ typedef struct MediaCodecContext {
      int delay_flush;
      int amlogic_mpeg2_api23_workaround;
  
@@ -25,10 +25,9 @@ index ea9362b..d747482 100644
      int use_ndk_codec;
      // Ref. MediaFormat KEY_OPERATING_RATE
      int operating_rate;
- } MediaCodecH264DecContext;
+ } MediaCodecContext;
  
-+
-+static void mediacodec_dovi_reset(MediaCodecH264DecContext *s)
++static void mediacodec_dovi_reset(MediaCodecContext *s)
 +{
 +    for (int i = 0; i < FF_ARRAY_ELEMS(s->dovi_stash); i++) {
 +        av_freep(&s->dovi_stash[i].rpu);
@@ -43,7 +42,7 @@ index ea9362b..d747482 100644
 + * them. Scan each input packet for RPUs, stash them by pts, and re-attach on
 + * the matching output frame. */
 +static void mediacodec_dovi_scan(AVCodecContext *avctx,
-+                                 MediaCodecH264DecContext *s,
++                                 MediaCodecContext *s,
 +                                 const AVPacket *pkt)
 +{
 +    if (avctx->codec_id != AV_CODEC_ID_HEVC || !pkt->size)
@@ -81,7 +80,7 @@ index ea9362b..d747482 100644
 +}
 +
 +static int mediacodec_dovi_receive(AVCodecContext *avctx,
-+                                   MediaCodecH264DecContext *s,
++                                   MediaCodecContext *s,
 +                                   AVFrame *frame, bool wait)
 +{
 +    int ret = ff_mediacodec_dec_receive(avctx, s->ctx, frame, wait);
@@ -112,31 +111,30 @@ index ea9362b..d747482 100644
 +
  static av_cold int mediacodec_decode_close(AVCodecContext *avctx)
  {
-+    MediaCodecH264DecContext *dovi_s = avctx->priv_data;
-+    mediacodec_dovi_reset(dovi_s);
-+    ff_dovi_ctx_unref(&dovi_s->dovi_ctx);
-+    ff_h2645_packet_uninit(&dovi_s->dovi_pkt);
-     MediaCodecH264DecContext *s = avctx->priv_data;
+     MediaCodecContext *s = avctx->priv_data;
  
++    mediacodec_dovi_reset(s);
++    ff_dovi_ctx_unref(&s->dovi_ctx);
++    ff_h2645_packet_uninit(&s->dovi_pkt);
++
      ff_mediacodec_dec_close(avctx, s->ctx);
-@@ -307,6 +403,16 @@ static int common_set_extradata(AVCodecContext *avctx, FFAMediaFormat *format)
+     s->ctx = NULL;
  
- static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
- {
-+    {
-+        MediaCodecH264DecContext *dovi_s = avctx->priv_data;
-+        dovi_s->dovi_ctx.logctx = avctx;
-+        mediacodec_dovi_reset(dovi_s);
-+        const AVPacketSideData *dovi_sd =
-+            ff_get_coded_side_data(avctx, AV_PKT_DATA_DOVI_CONF);
-+        if (dovi_sd && dovi_sd->size >= sizeof(dovi_s->dovi_ctx.cfg))
-+            dovi_s->dovi_ctx.cfg =
-+                *(AVDOVIDecoderConfigurationRecord *) dovi_sd->data;
-+    }
-     int ret;
-     int sdk_int;
+@@ -316,6 +411,13 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
  
-@@ -501,7 +607,7 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+     FFAMediaFormat *format = NULL;
+     MediaCodecContext *s = avctx->priv_data;
++    const AVPacketSideData *dovi_sd;
++
++    s->dovi_ctx.logctx = avctx;
++    mediacodec_dovi_reset(s);
++    dovi_sd = ff_get_coded_side_data(avctx, AV_PKT_DATA_DOVI_CONF);
++    if (dovi_sd && dovi_sd->size >= sizeof(s->dovi_ctx.cfg))
++        s->dovi_ctx.cfg = *(AVDOVIDecoderConfigurationRecord *) dovi_sd->data;
+ 
+     if (s->use_ndk_codec < 0)
+         s->use_ndk_codec = !av_jni_get_java_vm(avctx);
+@@ -503,7 +605,7 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
      }
  
      /* poll for new frame */
@@ -145,7 +143,7 @@ index ea9362b..d747482 100644
      if (ret != AVERROR(EAGAIN))
          return ret;
  
-@@ -512,7 +618,7 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+@@ -514,7 +616,7 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
              index = ff_AMediaCodec_dequeueInputBuffer(s->ctx->codec, 0);
              if (index < 0) {
                  /* no space, block for an output frame to appear */
@@ -154,7 +152,7 @@ index ea9362b..d747482 100644
                  /* Try again if both input port and output port return EAGAIN.
                   * If no data is consumed and no frame in output, it can make
                   * both avcodec_send_packet() and avcodec_receive_frame()
-@@ -558,12 +664,17 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+@@ -560,12 +662,17 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
              ret = ff_mediacodec_dec_send(avctx, s->ctx, &null_pkt, true);
              if (ret < 0)
                  return ret;
@@ -174,12 +172,11 @@ index ea9362b..d747482 100644
      }
  
      return AVERROR(EAGAIN);
-@@ -571,6 +682,8 @@ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
- 
- static void mediacodec_decode_flush(AVCodecContext *avctx)
+@@ -575,6 +682,7 @@ static void mediacodec_decode_flush(AVCodecContext *avctx)
  {
-+    MediaCodecH264DecContext *dovi_s = avctx->priv_data;
-+    mediacodec_dovi_reset(dovi_s);
-     MediaCodecH264DecContext *s = avctx->priv_data;
+     MediaCodecContext *s = avctx->priv_data;
  
++    mediacodec_dovi_reset(s);
      av_packet_unref(&s->buffered_pkt);
+ 
+     ff_mediacodec_dec_flush(avctx, s->ctx);

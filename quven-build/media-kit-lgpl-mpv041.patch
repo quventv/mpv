@@ -297,20 +297,22 @@ new file mode 100644
 index 0000000..4dfc0a9
 --- /dev/null
 +++ b/buildscripts/patches/fontconfig/android_system_font_fallback.patch
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,15 @@
 +diff --git a/src/fcinit.c b/src/fcinit.c
-+index 3e607f4..73e3f05 100644
++index 050fa4d..ecd9efe 100644
 +--- a/src/fcinit.c
 ++++ b/src/fcinit.c
-+@@ -47,4 +47,8 @@ FcInitFallbackConfig (const FcChar8 *sysroot)
-+ 	"  <include ignore_missing=\"yes\">" CONFIGDIR "</include>" \
-+ 	"  <include ignore_missing=\"yes\" prefix=\"xdg\">fontconfig/conf.d</include>" \
-+ 	"  <include ignore_missing=\"yes\" prefix=\"xdg\">fontconfig/fonts.conf</include>" \
-++	"  <alias><family>sans</family><prefer><family>Roboto</family><family>Noto Sans</family><family>Droid Sans</family></prefer></alias>" \
-++	"  <alias><family>sans-serif</family><prefer><family>Roboto</family><family>Noto Sans</family><family>Droid Sans</family></prefer></alias>" \
-++	"  <alias><family>serif</family><prefer><family>Noto Serif</family><family>Droid Serif</family></prefer></alias>" \
-++	"  <alias><family>monospace</family><prefer><family>Droid Sans Mono</family><family>Noto Sans Mono</family></prefer></alias>" \
++@@ -51,6 +51,10 @@ FcInitFallbackConfig (const FcChar8 *sysroot)
++ 	"</include>"
++ 	"  <include ignore_missing=\"yes\" prefix=\"xdg\">fontconfig/conf.d</include>"
++ 	"  <include ignore_missing=\"yes\" prefix=\"xdg\">fontconfig/fonts.conf</include>"
+++	"  <alias><family>sans</family><prefer><family>Roboto</family><family>Noto Sans</family><family>Droid Sans</family></prefer></alias>"
+++	"  <alias><family>sans-serif</family><prefer><family>Roboto</family><family>Noto Sans</family><family>Droid Sans</family></prefer></alias>"
+++	"  <alias><family>serif</family><prefer><family>Noto Serif</family><family>Droid Serif</family></prefer></alias>"
+++	"  <alias><family>monospace</family><prefer><family>Droid Sans Mono</family><family>Noto Sans Mono</family></prefer></alias>"
 + 	"</fontconfig>";
++ 
++     config = FcConfigCreate();
 diff --git a/buildscripts/patches/mpv/mpv_aaudio_iec61937_header_compat.patch b/buildscripts/patches/mpv/mpv_aaudio_iec61937_header_compat.patch
 new file mode 100644
 index 0000000..c0cb961

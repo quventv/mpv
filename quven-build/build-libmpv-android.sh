@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
-# Builds a DYNAMIC LGPL libmpv.so (mpv 0.41.0 + FFmpeg 8.1.2, libplacebo Vulkan+GL) for Android
+# Builds a DYNAMIC LGPL libmpv.so (mpv, FFmpeg and libplacebo with Vulkan and GL; versions below) for Android
 # arm64-v8a or armeabi-v7a and stages it where Quven's mobile head expects it
 # (tools/libmpv/android/<abi>/), for the native Kotlin player engine.
 #
 # One-shot + autonomous: clones the pinned media-kit toolchain, applies the Quven delta
-# (LGPL/no-x264, mpv 0.41, FFmpeg 8.1.2, full LGPL decoder + demuxer + parser set, libass fontconfig,
+# (LGPL/no-x264, full LGPL decoder + demuxer + parser set, libass fontconfig,
 # Android JNI + pre-34 NDK back-fill patches), adds Vulkan + Dolby Vision (shaderc + libdovi), downloads
 # the SDK/NDK + sources, builds, strips, and stages the .so plus its LGPL licence text. No x86/x86_64.
 # mpv renders via vo=gpu-next: gpu-context=androidvk (Vulkan) / android (OpenGL ES).
@@ -37,13 +37,28 @@ TARGET_ABI="arm64"        # selected via --abi; arm64 and armv7 map to the media
 # iterations (branch quven/android-vk-interop); the default pins the milestone SHA. A SHA pin must
 # be the FULL 40-char form: git fetch treats a short SHA as a ref name, which fails on fresh clones.
 QUVEN_MPV_REPO="${QUVEN_MPV_REPO:-https://github.com/quventv/mpv.git}"
-QUVEN_MPV_REF="${QUVEN_MPV_REF:-b21e51b89447c4407355d0d1a70997b21124feca}"
+QUVEN_MPV_REF="${QUVEN_MPV_REF:-3f757cccbec8bf3374d5872c930ccf5a49305a94}"
 
-# Vulkan + Dolby Vision dependency pins (FIRST CUT, expect Mac build-loop iteration).
+# Vulkan + Dolby Vision dependency pins.
 # shaderc = libplacebo's runtime SPIR-V compiler; libdovi = Dolby Vision RPU mapping (pkg-config "dovi").
-LIBPLACEBO_TAG="v7.360.1"    # bumped from the media-kit v7.351.0 base
-SHADERC_TAG="v2026.2"
-LIBDOVI_TAG="libdovi-3.3.2"  # libplacebo requires the "dovi" pkg-config >= 1.6.7
+LIBPLACEBO_TAG="v7.387.0"    # the oldest mpv accepts
+SHADERC_TAG="v2026.5"
+LIBDOVI_TAG="libdovi-3.4.0"  # libplacebo requires the "dovi" pkg-config >= 1.6.7
+
+# The harness and its patch pin older ones; these win. V_MPV is the fork's own version, read back from the library.
+V_MPV="0.42.0"
+V_NDK="30.0.16248370"
+V_FFMPEG="9.1"
+V_HARFBUZZ="15.2.0"
+V_LIBASS="0.17.5"
+V_FREETYPE="2-15-0"
+V_FRIBIDI="1.0.18"
+V_EXPAT="R_2_11_0"
+V_FONTCONFIG="2.18.4"
+V_DAV1D="1.5.5"
+V_LIBXML2="2.15.4"
+V_LIBICONV="1.19"
+V_MBEDTLS="3.6.8"           # the newest the harness's make build can take; 4.x builds with CMake only
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd -P)"
@@ -315,7 +330,7 @@ git reset -q --hard "$MEDIAKIT_SHA"
 git clean -fdq          # remove patch-created files; keep ignored deps/sdk/prefix caches
 [ "$(git rev-parse HEAD)" = "$MEDIAKIT_SHA" ] || die "media-kit checkout is not at pinned SHA $MEDIAKIT_SHA"
 
-# --- 3. apply the Quven LGPL + mpv-0.41 + FFmpeg-8.1.2 + libplacebo(GL) delta ----------
+# --- 3. apply the Quven LGPL + libplacebo(GL) delta ----------
 set_phase "applying Quven media-kit patch"
 log "patch file: $PATCH"
 # A CRLF-rewritten checkout (Windows tools; invisible to git status under eol=lf) breaks git apply.
@@ -370,7 +385,19 @@ if [ "$HOST_OS" = "mac" ]; then SEDBIN=gsed; else SEDBIN=sed; fi
 
 cat >> include/depinfo.sh <<DEPINFO
 
-# Quven Vulkan + Dolby Vision additions (later assignments override the earlier defaults on source).
+# Quven pins and additions (later assignments override the earlier defaults on source).
+v_ndk=$V_NDK
+v_ffmpeg=$V_FFMPEG
+v_harfbuzz=$V_HARFBUZZ
+v_libass=$V_LIBASS
+v_freetype=$V_FREETYPE
+v_fribidi=$V_FRIBIDI
+v_expat=$V_EXPAT
+v_fontconfig=$V_FONTCONFIG
+v_dav1d=$V_DAV1D
+v_libxml2=$V_LIBXML2
+v_libiconv=$V_LIBICONV
+v_mbedtls=$V_MBEDTLS
 v_libplacebo=$LIBPLACEBO_TAG
 v_shaderc=$SHADERC_TAG
 v_libdovi=$LIBDOVI_TAG
@@ -389,6 +416,28 @@ grep -q "$QUVEN_MPV_REPO" include/download-deps.sh || die "failed to retarget th
 # Remove the whole dir, not just the files: patch.sh globs patches/mpv/* without nullglob, so an
 # empty directory would leave the literal glob and fail git apply.
 rm -rf patches/mpv
+
+# mbedtls: the libraries and headers alone. The harness's `make install` also builds the test programs,
+# whose certificates need jinja2 on the host.
+cat > scripts/mbedtls.sh <<'MBEDTLS'
+#!/bin/bash -e
+. ../../include/depinfo.sh
+. ../../include/path.sh
+case "$1" in
+	build) ;;
+	clean) make clean; exit 0 ;;
+	*) exit 255 ;;
+esac
+make clean
+make CFLAGS=-fPIC -j$cores lib
+mkdir -p "$prefix_dir/include" "$prefix_dir/lib"
+cp -R include/mbedtls include/psa "$prefix_dir/include/"
+cp library/libmbedtls.a library/libmbedx509.a library/libmbedcrypto.a "$prefix_dir/lib/"
+MBEDTLS
+
+# libxml2: its autogen runs ./configure for the host and, from 2.15, fails the step; the harness configures next.
+"$SEDBIN" -i 's#|| ./autogen.sh$#|| NOCONFIGURE=1 ./autogen.sh#' scripts/libxml2.sh
+grep -q 'NOCONFIGURE=1 ./autogen.sh' scripts/libxml2.sh || die "failed to stop libxml2's autogen from configuring"
 
 # shaderc: NDK cmake cross-compile -> static libshaderc_combined + shaderc.pc in the prefix.
 cat > scripts/shaderc.sh <<'SHADERC'
@@ -708,9 +757,11 @@ repair_download_cache() {
     pin_existing_git_dep mpv "$v_mpv"
   fi
 
-  if [ -d "deps/libxml2/.git" ]; then
-    git -C deps/libxml2 submodule update --init --recursive
-  fi
+  for dep in libxml2 mbedtls; do
+    if [ -d "deps/$dep/.git" ]; then
+      git -C "deps/$dep" submodule update --init --recursive
+    fi
+  done
   if [ -d "deps/libplacebo/.git" ]; then
     git -C deps/libplacebo submodule update --init 3rdparty/glad 3rdparty/fast_float 3rdparty/jinja 3rdparty/markupsafe 3rdparty/Vulkan-Headers
   fi
@@ -744,8 +795,8 @@ verify_artifact() {
   strings_file="$(mktemp "${TMPDIR:-/tmp}/quven-libmpv-strings.XXXXXX")"
   TEMP_FILES+=("$strings_file")
   "$strings_tool" "$so" >"$strings_file"
-  grep -Eq 'mpv v?0\.41\.0|mpv v0\.41\.0' "$strings_file" || die "libmpv.so does not embed mpv 0.41.0"
-  grep -q 'FFmpeg version n8.1.2' "$strings_file" || die "libmpv.so does not embed FFmpeg n8.1.2"
+  grep -Eq "mpv v?${V_MPV//./\\.}" "$strings_file" || die "libmpv.so does not embed mpv $V_MPV"
+  grep -qF "FFmpeg version n$V_FFMPEG" "$strings_file" || die "libmpv.so does not embed FFmpeg n$V_FFMPEG"
   grep -q -- '--disable-gpl' "$strings_file" || die "FFmpeg configure string is missing --disable-gpl"
   grep -q -- '--disable-nonfree' "$strings_file" || die "FFmpeg configure string is missing --disable-nonfree"
   grep -q -- '--enable-version3' "$strings_file" || die "FFmpeg configure string is missing --enable-version3"
@@ -1052,7 +1103,10 @@ LICENSE_TMP="$STAGE/.LICENSE.tmp.$$"
 TEMP_FILES+=("$SO_TMP" "$LICENSE_TMP")
 cp "$SO" "$SO_TMP"
 : > "$LICENSE_TMP"
-for dep in mpv ffmpeg libplacebo libass fontconfig expat libiconv mbedtls dav1d libxml2 freetype fribidi harfbuzz; do
+# Every library linked into libmpv.so, the shader compiler and the Dolby Vision mapper included.
+for dep in mpv ffmpeg libplacebo libass fontconfig expat libiconv mbedtls dav1d libxml2 freetype fribidi harfbuzz \
+           shaderc shaderc/third_party/glslang shaderc/third_party/spirv-tools shaderc/third_party/spirv-headers \
+           libdovi/dolby_vision; do
   append_license_files "$dep" "$LICENSE_TMP" || die "missing license files for deps/$dep"
 done
 normalize_license_bundle "$LICENSE_TMP"
@@ -1061,5 +1115,5 @@ mv "$LICENSE_TMP" "$STAGE/LICENSE"
 
 log "DONE"
 printf '  staged: %s (%s)\n' "$STAGE/libmpv.so" "$(du -h "$STAGE/libmpv.so" | cut -f1)"
-printf '  verified: %s, stripped, mpv 0.41.0, FFmpeg n8.1.2 LGPL, iconv, full decoders, fontconfig, required mpv symbols\n' "$PREFIX_ABI"
+printf '  verified: %s, stripped, mpv %s, FFmpeg n%s LGPL, iconv, full decoders, fontconfig, required mpv symbols\n' "$PREFIX_ABI" "$V_MPV" "$V_FFMPEG"
 printf '  next:   commit the staged artifact, then run the Android device gate\n'
