@@ -298,7 +298,7 @@ void gpu_ctx_destroy(struct gpu_ctx **ctxp)
     if (ctx->pllog)
         pl_log_destroy(&ctx->pllog);
 
-#if HAVE_VULKAN
+#if HAVE_VULKAN || HAVE_METAL
 skip_common_pl_cleanup:
 #endif
 
