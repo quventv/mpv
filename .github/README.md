@@ -2,7 +2,7 @@
 
 [![Licence](https://img.shields.io/badge/licence-LGPL--2.1%2B-ff7a33?style=flat-square)](https://github.com/quventv/mpv/blob/quven/android-vk-interop/LICENSE.LGPL)
 [![Upstream](https://img.shields.io/badge/upstream-mpv--player%2Fmpv-691f69?style=flat-square&logo=mpv&logoColor=white)](https://github.com/mpv-player/mpv)
-![Upstream merged](https://img.shields.io/badge/upstream%20merged-2026--10--16-444?style=flat-square)
+![Upstream merged](https://img.shields.io/badge/upstream%20merged-2026--12--06-444?style=flat-square)
 ![Android](https://img.shields.io/badge/Android-Vulkan-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Apple](https://img.shields.io/badge/Apple-Metal-000?style=flat-square&logo=apple&logoColor=white)
 ![Last commit](https://img.shields.io/github/last-commit/quventv/mpv/quven%2Fandroid-vk-interop?style=flat-square)
