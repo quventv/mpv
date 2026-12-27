@@ -14,7 +14,7 @@ TV. It is [mpv](https://github.com/mpv-player/mpv) with the changes below; for e
 | Branch | Platform | Revision Quven builds |
 |---|---|---|
 | [`quven/android-vk-interop`](https://github.com/quventv/mpv/tree/quven/android-vk-interop) | Android | `3f757cccbec8bf3374d5872c930ccf5a49305a94` |
-| [`quven/metal-context`](https://github.com/quventv/mpv/tree/quven/metal-context) | iOS, iPadOS, tvOS | `bb29c88a5c5858de116307e5eee2c067cb34c8ab` |
+| [`quven/metal-context`](https://github.com/quventv/mpv/tree/quven/metal-context) | iOS, iPadOS, tvOS | `68f6a9c52a56cecd4c6ea61e12db3605344d35fa` |
 | [`master`](https://github.com/quventv/mpv/tree/master) | Upstream mpv, unchanged | |
 
 The Metal branch also carries an older copy of the Android interop, so build Android from the Android branch.
@@ -81,6 +81,8 @@ mpv_set_option_string(mpv, "gpu-api", "metal");
 mpv_set_option_string(mpv, "gpu-context", "metal");
 mpv_set_option_string(mpv, "hwdec", "videotoolbox");
 ```
+
+One audio session serves every player in the app and closes when the last one does.
 
 VideoToolbox frames are used as textures without a copy. When the layer's `drawableSize` changes, on rotation for
 instance, the context reconfigures by itself.
