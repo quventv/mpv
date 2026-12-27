@@ -83,9 +83,9 @@ export PATH
 KAREL_REPO="${KAREL_REPO:-https://github.com/karelrooted/libmpv}"
 KAREL_SHA="${KAREL_SHA:-3e370bb6763194050dca955dc3ce40465fc5aa6e}"
 QUVEN_MPV_REPO="${QUVEN_MPV_REPO:-https://github.com/quventv/mpv.git}"
-# quven/metal-context head: upstream with the Metal gpu-context, hwdec_vt Metal support, the vo reconfigured when
+# From quven/metal-context: upstream with the Metal gpu-context, hwdec_vt Metal support, the vo reconfigured when
 # the CAMetalLayer resizes (rotation, fullscreen), render-path diagnostics and the frame-mirror options.
-QUVEN_MPV_REF="${QUVEN_MPV_REF:-bb29c88a5c5858de116307e5eee2c067cb34c8ab}"
+QUVEN_MPV_REF="${QUVEN_MPV_REF:-68f6a9c52a56cecd4c6ea61e12db3605344d35fa}"
 QUVEN_LIBPLACEBO_REPO="${QUVEN_LIBPLACEBO_REPO:-https://github.com/quventv/libplacebo.git}"
 # quven/metal-backend head: libplacebo past v7.387.0 with the native Metal backend, fp16 LUT fallback, swapchain
 # diagnostics and the mirror-pool, command-buffer sweep and validation fixes.
