@@ -18,6 +18,7 @@
 #include "ao.h"
 #include "internal.h"
 #include "audio/format.h"
+#include "osdep/threads.h"
 #include "osdep/timer.h"
 #include "options/m_option.h"
 #include "common/msg.h"
@@ -101,6 +102,31 @@ static OSStatus render_cb_lpcm(void *ctx, AudioUnitRenderActionFlags *aflags,
     return noErr;
 }
 
+// The process has one audio session for every output of every player, so the
+// count and the session move together under one lock.
+static mp_static_mutex session_lock = MP_STATIC_MUTEX_INITIALIZER;
+static int session_holders;
+
+static void hold_session(AVAudioSession *instance)
+{
+    mp_mutex_lock(&session_lock);
+    session_holders++;
+    [instance setActive:YES error:nil];
+    mp_mutex_unlock(&session_lock);
+}
+
+static void release_session(void)
+{
+    mp_mutex_lock(&session_lock);
+    if (--session_holders == 0) {
+        [AVAudioSession.sharedInstance
+            setActive:NO
+            withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+            error:nil];
+    }
+    mp_mutex_unlock(&session_lock);
+}
+
 static bool init_audiounit(struct ao *ao)
 {
     AudioStreamBasicDescription asbd;
@@ -122,7 +148,7 @@ static bool init_audiounit(struct ao *ao)
 
     [instance setCategory:AVAudioSessionCategoryPlayback withOptions:options error:nil];
     [instance setMode:AVAudioSessionModeMoviePlayback error:nil];
-    [instance setActive:YES error:nil];
+    hold_session(instance);
     [instance setPreferredOutputNumberOfChannels:prefChannels error:nil];
 
     AudioComponentDescription desc = (AudioComponentDescription) {
@@ -237,10 +263,7 @@ static void uninit(struct ao *ao)
     AudioUnitUninitialize(p->audio_unit);
     AudioComponentInstanceDispose(p->audio_unit);
 
-    [AVAudioSession.sharedInstance
-        setActive:NO
-        withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
-        error:nil];
+    release_session();
 }
 
 static int init(struct ao *ao)
@@ -251,6 +274,8 @@ static int init(struct ao *ao)
     return CONTROL_OK;
 
 coreaudio_error:
+    // uninit never follows a failed init, so the hold ends here.
+    release_session();
     return CONTROL_ERROR;
 }
 
